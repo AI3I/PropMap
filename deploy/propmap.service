@@ -1,0 +1,29 @@
+[Unit]
+Description=PropMap RF propagation mapping service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=propmap
+Group=propmap
+WorkingDirectory=/opt/PropMap
+Environment=PROPMAP_HOST=127.0.0.1
+Environment=PROPMAP_PORT=8095
+Environment=PROPMAP_DB=/var/lib/propmap/propmap.db
+Environment=PROPMAP_TERRAIN_CACHE=/var/lib/propmap/terrarium
+# Local overrides (host, port, paths) go here.
+EnvironmentFile=-/etc/propmap.env
+# One worker: coverage results are held in memory between requests, and each
+# study already uses every CPU core.
+ExecStart=/opt/PropMap/.venv/bin/uvicorn propmap.server:app --app-dir /opt/PropMap/src --host ${PROPMAP_HOST} --port ${PROPMAP_PORT} --proxy-headers
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/propmap
+
+[Install]
+WantedBy=multi-user.target

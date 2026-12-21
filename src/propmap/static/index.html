@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PropMap — RF propagation mapping</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">◉</span> PropMap <small>Longley-Rice / ITM coverage & path profiles</small></div>
+  <div class="tools">
+    <div class="seg" id="units" title="Units"><button data-u="imperial">ft / mi</button><button data-u="metric">m / km</button></div>
+    <button id="btn-add" title="Click the map to pin a location">＋ Pin</button>
+    <button id="btn-profile" title="Click two points (or sites) for a path profile">⟋ Path profile</button>
+    <button id="btn-run" class="primary">▶ Run coverage</button>
+  </div>
+</header>
+
+<main>
+  <aside id="panel">
+    <nav class="tabs">
+      <button data-tab="sites" class="on">Sites</button>
+      <button data-tab="study">Study</button>
+      <button data-tab="display">Display</button>
+    </nav>
+
+    <section id="tab-sites" class="tab on">
+      <h3>Locations</h3>
+      <div id="site-list"></div>
+      <p class="hint">Ticked locations transmit in coverage studies (dots); the rest are pins. Drag to move, click for edit / profile, double-click a row to edit.</p>
+      <h3 class="row">Radio profiles <span class="flex"></span><button id="btn-add-radio" class="small">＋ Radio</button></h3>
+      <div id="radio-list"></div>
+      <h3>Import / export</h3>
+      <div class="row gap wrap">
+        <button id="btn-export-csv" class="small">Locations CSV</button>
+        <button id="btn-export-json" class="small" title="Locations, radio profiles and study settings">Full backup JSON</button>
+        <label class="small button">Import CSV / JSON<input type="file" id="file-import" accept=".csv,.json,text/csv,application/json" hidden></label>
+      </div>
+      <p class="hint">CSV columns: name, group, lat, lon, height_ft or height_m, power_w, freq_mhz, gain_dbi, loss_db, radio, transmit, azimuth, beamwidth, front_back_db, radius_mi or radius_km, color, notes. Only name, lat and lon are required; rows matching an existing name are updated.</p>
+    </section>
+
+    <section id="tab-study" class="tab">
+      <h3>Network</h3>
+      <div class="grid2">
+        <label>Band<select id="m-band"></select></label>
+        <label>Frequency (MHz)<input id="m-freq" type="number" step="any" value="146.52"></label>
+        <label>Radius (<span class="u-dist"></span>)<input id="s-radius" data-u="dist" type="number" step="any"></label>
+        <label>Resolution
+          <select id="s-res"><option value="">Auto</option><option value="30.48"></option><option value="60.96"></option><option value="152.4"></option><option value="304.8"></option><option value="402.336"></option></select>
+        </label>
+        <label>Polarization<select id="m-pol"><option value="1">Vertical</option><option value="0">Horizontal</option></select></label>
+      </div>
+      <h3>Receiver (mobile / portable)</h3>
+      <div class="grid2">
+        <label>Antenna height (<span class="u-len"></span> AGL)<input id="r-height" data-u="len" type="number" step="any"></label>
+        <label>Antenna gain (dBi)<input id="r-gain" type="number" step="any" value="0"></label>
+        <label>Feedline loss (dB)<input id="r-loss" type="number" step="any" value="0"></label>
+        <label>Threshold (dBm)<input id="r-thr" type="number" step="any" value="-110"></label>
+      </div>
+      <p class="hint" id="thr-hint"></p>
+      <h3>Propagation model</h3>
+      <div class="grid2">
+        <label>Climate
+          <select id="m-climate">
+            <option value="5">Continental temperate</option><option value="1">Equatorial</option>
+            <option value="2">Continental subtropical</option><option value="3">Maritime subtropical</option>
+            <option value="4">Desert</option><option value="6">Maritime temperate, over land</option>
+            <option value="7">Maritime temperate, over sea</option>
+          </select></label>
+        <label>Ground
+          <select id="m-ground">
+            <option value="15,0.005">Average ground</option><option value="4,0.001">Poor ground</option>
+            <option value="25,0.02">Good ground</option><option value="81,0.01">Fresh water</option>
+            <option value="81,5">Sea water</option><option value="5,0.001">City / industrial</option>
+          </select></label>
+        <label>Refractivity N₀<input id="m-n0" type="number" step="any" value="301"></label>
+        <label>Variability
+          <select id="m-mdvar">
+            <option value="1">Accidental</option><option value="2">Mobile</option>
+            <option value="3">Broadcast</option><option value="0">Single message</option>
+          </select></label>
+        <label>Time %<input id="m-time" type="number" step="any" value="50"></label>
+        <label>Location %<input id="m-loc" type="number" step="any" value="50"></label>
+        <label>Situation %<input id="m-sit" type="number" step="any" value="50"></label>
+      </div>
+      <div class="row gap"><button id="btn-save-settings" class="small">Save as defaults</button></div>
+    </section>
+
+    <section id="tab-display" class="tab">
+      <div class="grid2">
+        <label>Show
+          <select id="d-mode"><option value="signal">Signal level</option><option value="best">Best server</option><option value="overlap">Overlap (sites above threshold)</option></select></label>
+        <label>Opacity<input id="d-opacity" type="range" min="0.1" max="1" step="0.05" value="0.65"></label>
+        <label>Floor (dBm)<input id="d-min" type="number" step="any" placeholder="threshold"></label>
+        <label>Top (dBm)<input id="d-max" type="number" step="any" placeholder="floor + 50"></label>
+        <label>Band (dB)<input id="d-step" type="number" step="any" value="6"></label>
+      </div>
+      <div id="legend"></div>
+      <div id="summary"></div>
+      <div class="row gap"><button id="btn-kmz" class="small" disabled>Download KMZ</button></div>
+    </section>
+  </aside>
+
+  <div id="mapwrap">
+    <div id="map"></div>
+    <div id="readout"></div>
+    <div id="status"></div>
+  </div>
+</main>
+
+<div id="editor" class="modal" hidden>
+  <form id="site-form">
+    <h3 id="ed-title">Location</h3>
+    <div class="grid2">
+      <label class="span2">Name<input name="name" required></label>
+      <label>Group<input name="group" placeholder="e.g. Repeaters" list="group-names"></label>
+      <label>Colour<input name="color" type="color" value="#e6194b"></label>
+      <label>Latitude<input name="lat" type="number" step="any" required></label>
+      <label>Longitude<input name="lon" type="number" step="any" required></label>
+      <label class="span2">Ground elevation<output id="ed-ground">—</output></label>
+      <label class="span2">Notes<input name="notes"></label>
+    </div>
+    <h3>Station</h3>
+    <label class="check"><input type="checkbox" name="enabled"> Transmit from here in coverage studies</label>
+    <div class="grid2">
+      <label class="span2">Radio profile<select name="radio_id"></select></label>
+      <div id="ed-custom" class="grid2 span2">
+        <label>Band<select id="ed-band"></select></label>
+        <label>Frequency (MHz)<input name="freq_mhz" type="number" step="any" placeholder="network"></label>
+        <label>TX power (W)<input name="power_w" type="number" step="any"></label>
+        <label>Antenna gain (dBi)<input name="gain_dbi" type="number" step="any"></label>
+        <label>Feedline loss (dB)<input name="loss_db" type="number" step="any"></label>
+      </div>
+      <p class="hint span2" id="ed-radio-info"></p>
+      <label>Antenna height (<span class="u-len"></span> AGL)<input name="height_m" data-u="len" type="number" step="any" required></label>
+      <label>Radius override (<span class="u-dist"></span>)<input name="radius_km" data-u="dist" type="number" step="any" placeholder="study"></label>
+      <label>Azimuth (°)<input name="az" type="number" step="any" placeholder="omni"></label>
+      <label>Beamwidth (°, blank = omni)<input name="bw" type="number" step="any"></label>
+      <label>Front/back (dB)<input name="fb" type="number" step="any" placeholder="25"></label>
+    </div>
+    <p class="hint" id="ed-erp"></p>
+    <div class="row gap end">
+      <button type="button" id="ed-delete" class="danger">Delete</button>
+      <span class="flex"></span>
+      <button type="button" id="ed-cancel">Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</div>
+<datalist id="group-names"></datalist>
+
+<div id="radio-editor" class="modal" hidden>
+  <form id="radio-form">
+    <h3 id="rd-title">Radio profile</h3>
+    <div class="grid2">
+      <label class="span2">Name<input name="name" required placeholder="e.g. 2 m mobile 50 W"></label>
+      <label>Band<select id="rd-band"></select></label>
+      <label>Frequency (MHz)<input name="freq_mhz" type="number" step="any" required></label>
+      <label>TX power (W)<input name="power_w" type="number" step="any" required></label>
+      <label>Antenna gain (dBi)<input name="gain_dbi" type="number" step="any" value="0"></label>
+      <label>Feedline loss (dB)<input name="loss_db" type="number" step="any" value="0"></label>
+    </div>
+    <p class="hint" id="rd-erp"></p>
+    <div class="row gap end">
+      <button type="button" id="rd-delete" class="danger">Delete</button>
+      <span class="flex"></span>
+      <button type="button" id="rd-cancel">Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</div>
+
+<div id="drawer" hidden>
+  <div class="drawer-head">
+    <strong id="pf-title">Path profile</strong>
+    <label>A height (<span class="u-len"></span>)<input id="pf-ha" data-u="len" type="number" step="any"></label>
+    <label>B height (<span class="u-len"></span>)<input id="pf-hb" data-u="len" type="number" step="any"></label>
+    <button id="pf-swap" class="small">Swap</button>
+    <span class="flex"></span>
+    <button id="pf-close" class="small">✕</button>
+  </div>
+  <div class="drawer-body">
+    <svg id="pf-chart" preserveAspectRatio="none"></svg>
+    <div id="pf-stats"></div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/static/bands.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
