@@ -2,7 +2,7 @@
 
 The browser interface uses a small JSON API, which you can call too. A running PropMap
 serves interactive documentation at **`/api/docs`** and the OpenAPI schema at
-`/api/openapi.json`. Units are metric throughout (metres, km, MHz, W, dBi, dB, dBm).
+`/api/openapi.json`. Units are metric throughout (meters, km, MHz, W, dBi, dB, dBm).
 
 If PropMap is published behind a login, send the same credentials (`curl -u user:pass`).
 
@@ -19,7 +19,7 @@ If PropMap is published behind a login, send the same credentials (`curl -u user
 | GET | `/api/compare?a=…&b=…&view=…` | coverage gained / lost between two studies (`compare.png` for the image) |
 
 Views (`mode`): `signal`, `best`, `overlap`, `coord`, or `cm:<station>:<mode>` such as
-`cm:handheld:fm`. Optional `min_dbm`, `max_dbm`, `step_db` set the colour scale.
+`cm:handheld:fm`. Optional `min_dbm`, `max_dbm`, `step_db` set the color scale.
 
 Studies are held in memory (the most recent 24) and are lost on restart.
 
@@ -47,8 +47,16 @@ band's default), `coord_height_m`.
 
 `classes` (station types: `key`, `name`, `power_w`, `gain_dbi`, `height_m`, and `indoor: true`
 for building entry loss, optionally with your own `building_db`) and `modes`
-(`key`, `name`, `required_dbm`, `direction`: `two-way` / `up` / `down`) are optional; the
-defaults are handheld / mobile / base and FM / digital voice / APRS / packet.
+(`key`, `name`, `direction`: `two-way` / `up` / `down`, and either `tech` (`fm25`, `fm12`, `dmr`,
+`p25`, `nxdn`) with `ref_dbm` for a TSB-88 voice threshold, or `required_dbm` for a data mode) are
+optional; the defaults are handheld / mobile / base and FM / digital voice / APRS / packet. A
+station type with `portable: true` and no `gain_dbi` uses the TSB-88 handheld antenna figure;
+`fixed: true` uses the static (non-fading) voice threshold.
+
+TSB-88 criteria in `model`: `daq` (3.0, 3.4, 4.0), `rel_target` (0.90 / 0.95 / 0.97) and
+`loc_sigma_db` (5.6, 6.5, 8). Each matrix entry returns `share` (average tile reliability over
+the study area), `solid_km` (reliable range), `usable_km` (50%) and `need_dbm` (the threshold
+used, noise included). `GET /api/lmr` lists the Table A-1 figures.
 
 `"auto_radius": true` ignores `radius_km` and sizes the study to the coverage: a coarse
 look out to 300 / 240 / 160 / 100 km (below 100 MHz / 500 MHz / 1.5 GHz / above), then the

@@ -177,7 +177,7 @@ Certificates and the htpasswd file are left in place.
 | Service won't start | `journalctl -u propmap` (OpenRC: `/var/log/propmap.log`) |
 | 502 Bad Gateway from nginx | PropMap not running; on SELinux systems check `ausearch -m avc -ts recent` and the port label (`semanage port -l \| grep http_port_t`) |
 | 504 on large studies | raise `proxy_read_timeout`, or lower `PROPMAP_MAX_CELLS` |
-| Blank grey map tiles | the browser can't reach the map tile servers |
+| Blank gray map tiles | the browser can't reach the map tile servers |
 | "outside the Longley-Rice range" | ITM covers 20 MHz – 20 GHz only |
 | First study in a new area is slow | terrain tiles are downloading; later studies use the cache |
 | Self-test fails | a compiler problem: try `--portable`, and please open an issue |

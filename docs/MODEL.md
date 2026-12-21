@@ -30,8 +30,8 @@ elsewhere. PropMap picks the tile zoom from the study radius (about 15 m cells w
 ## Antennas
 
 Sites have gain (dBi), feedline loss and optionally a horizontal pattern: azimuth,
-beamwidth and front/back ratio, modelled with a 3GPP-style parabolic pattern. Vertical
-patterns are not modelled, so high-gain collinears look better close to the tower than
+beamwidth and front/back ratio, modeled with a 3GPP-style parabolic pattern. Vertical
+patterns are not modeled, so high-gain collinears look better close to the tower than
 they are; the antenna presets warn where that matters.
 
 ## Signal levels
@@ -92,29 +92,88 @@ traditional building, horizontal path): about 14 dB from 10 m to 23 cm. Energy-e
 buildings with coated glass lose far more (often 25 dB or worse), so treat indoor ranges as a
 best case for those.
 
-## Ratings and ranges
+## Coverage criteria (TIA TSB-88)
 
-For each station type and mode, a location *works* when the level in the required
-direction (both ways means the weaker of the two) reaches the mode's required signal plus
-the noise allowance.
+Voice coverage follows TIA TSB-88.1-D, the land mobile industry's method for predicting and
+verifying coverage.
 
-- **Reliable range** is the first distance at which fewer than 80% of locations work;
-  **usable range** the same at 50%. Neither depends on the study radius.
-- **Scattered spots** (in a cell's detail) is the distance within which 98% of the
-  locations that work lie: the far hilltops.
-- The API still returns a `rating` (share of the study area that works); the interface no
-  longer shows it, because it depends on the radius and Auto sizes studies out to the fringe. A "+" means the range reaches the edge of the study.
-- **Coverage by distance** gives the share of locations that work within each distance band.
+**Voice quality.** The criterion is a Delivered Audio Quality (DAQ) level (TSB-88 Table 3):
 
-Mode thresholds are typical figures for common radios and can be edited: FM voice −113 dBm
-(about 20 dB SINAD), digital voice −117, APRS and 1200 baud packet −110, 9600 baud −104;
-data rates for AREDN-class radios on 10 MHz channels: MCS0 −92, MCS2 −88, MCS4 −82,
-MCS7 −74 dBm.
+| DAQ | Meaning | Static SINAD equivalent |
+|---|---|---|
+| 3.0 | Speech understandable with slight effort; occasional repetition | 17 dB |
+| 3.4 | Understandable with repetition only rarely needed | 20 dB |
+| 4.0 | Speech easily understood; occasional noise | 25 dB |
+
+DAQ 3.0 is the default; TSB-88 notes non-public-safety systems normally use it, and federal
+agencies 3.4.
+
+**Faded performance threshold (FPT).** A mobile or handheld sits in local clutter and sees
+Rayleigh fading, so it needs more than its bench sensitivity:
+
+    FPT = reference sensitivity − static Cs/N + faded Cf/N(DAQ)
+
+Reference sensitivity is the radio's 12 dB SINAD (analog) or 5% BER (digital) figure; the C/N
+values are TSB-88 Table A-1:
+
+| Technology | Static Cs/N | Cf/N DAQ 3.0 | DAQ 3.4 | DAQ 4.0 | FPT at −119 dBm, DAQ 3.0 |
+|---|---|---|---|---|---|
+| Analog FM ±5 kHz (wide) | 4 | 17 | 20 | 27 | −106 dBm |
+| Analog FM ±2.5 kHz (narrow) | 7 | 23 | 26 | 33 | −103 dBm |
+| DMR (AMBE+2) | 5.3 | 14.3 | 15.6 | 19.4 | −110 dBm |
+| P25 Phase 1 C4FM | 7.6 | 16.5 | 17.7 | 21.2 | −110.1 dBm |
+| NXDN 9.6 kb/s | 7.0 | 15.5 | 16.7 | 19.9 | −110.5 dBm |
+
+The default reference sensitivity is −119 dBm (0.25 µV); enter your radio's figure. D-STAR,
+System Fusion and M17 are not in TSB-88; DMR is used as the nearest stand-in. Local noise
+(ITU-R P.372) raises every threshold.
+
+**Tile reliability.** Real signals scatter around the predicted median with a lognormal spread
+σ. Each map cell's tile reliability is the probability that a location there reaches the FPT
+(TSB-88 §5.3.4):
+
+    reliability = Φ((predicted median − FPT) / σ)
+
+σ is 8 dB by default (TSB-88's figure without detailed land-cover data; PropMap has terrain but
+only a single clutter class), 6.5 dB for urban, 5.6 dB where terrain and clutter are known in
+detail. A cell at the threshold is 50%; 90% needs 10.3 dB of margin at σ = 8, 7.2 dB at 5.6.
+Keep ITM's time / location / situation at 50% (medians), since σ is applied on top.
+
+**Ranges and maps.**
+
+- **Reliable range**: the first distance at which the average tile reliability falls below the
+  target: 90% (TSB-88 Table D 6, LMR), 95% (public safety) or 97% (TSB-88 §5.6).
+- **Usable range**: the first distance at which it falls below 50%.
+- **Station-type maps** color each cell by tile reliability (≥ 97%, 95–97%, target–95%,
+  75%–target, 50–75%).
+- **Coverage by distance** is the average tile reliability in each distance band; `share` in
+  the API is the average over the whole study area (TSB-88 service area reliability).
+- **Scattered spots** is the distance within which 98% of the cells at 50% or better lie.
+
+**Antennas.** A handheld with its gain left blank uses TSB-88 Table D 4 (head level, body
+loss included, relative to a half-wave dipole): −10 dBd at 136–174 and 220 MHz, −6 dBd at
+380–512 MHz, −5 dBd at 700–960 MHz, −15 dBd at 30–50 MHz. Bands the table doesn't cover use the
+nearest row (10 m and 6 m: 30–50 MHz; 23 cm: 900 MHz). A radio on the hip loses 6–11 dB more
+(Table D 5). The default mobile is a quarter-wave at roof center, −1 dBd (Table D 3).
+
+**Fixed stations.** TSB-88 assumes subscriber units in Rayleigh fading. A station type marked
+**Fixed** (outdoor antenna above the clutter; the default Base) uses a static threshold instead:
+reference sensitivity plus the Table 3 static SINAD equivalent above 12 dB SINAD (DAQ 3.0
++5 dB, 3.4 +8 dB, 4.0 +13 dB), so −114 dBm for DAQ 3.0 at −119 dBm sensitivity. This is outside
+TSB-88 and an approximation: it takes SINAD to rise about dB for dB with signal above threshold,
+which roughly holds for FM and less well for digital. The location spread still applies.
+
+**Data modes** (APRS, packet, MCS rates) have no TSB-88 criterion (§A.2); their thresholds are
+typical receive levels: APRS and 1200 baud packet −110, 9600 baud −104; AREDN-class radios on
+10 MHz channels MCS0 −92, MCS2 −88, MCS4 −82, MCS7 −74 dBm. The same tile-reliability statistics
+apply.
 
 ## Best spot finder
 
-The drawn area is split into a 6 × 6 grid; the highest terrain point in each block is a
-candidate. Each candidate gets a quick, coarse study, and they're ranked by the share of
+The drawn area is split into blocks about 4 km (2½ mi) on a side, from 3 × 3 up to 10 × 10
+(100 blocks) for large areas; the highest terrain point in each block is a candidate. Where
+two blocks pick the same ridge across their shared edge (candidates closer than half a block),
+only the higher one is kept. Each candidate gets a quick, coarse study, and they're ranked by the share of
 the area (within the chosen radius) where the chosen station type and mode would work,
 then by average margin. Run a full study on the winner before deciding.
 

@@ -121,18 +121,31 @@
 <div data-for="repeater simplex aprs data">
       <h3>Users: station types</h3>
       <table class="stations">
-        <thead><tr><th></th><th>Power (W)</th><th>Gain (dBi)</th><th>Height (<span class="u-len"></span>)</th></tr></thead>
+        <thead><tr><th></th><th>Power (W)</th><th>Gain (dBi)</th><th>Height (<span class="u-len"></span>)</th><th title="Fixed outdoor antenna above the clutter: no mobile fading, so voice uses the static threshold instead of TSB-88's faded one">Fixed</th></tr></thead>
         <tbody id="stations-body">
         </tbody>
       </table>
-      <p class="hint">Gain is net of feedline loss.</p>
+      <p class="hint">Gain is net of feedline loss. <b>Fixed</b>: an outdoor antenna above the trees and roofs doesn't see mobile fading, so voice needs only the static level for the voice quality (sensitivity + 5 dB for DAQ 3.0, + 8 for 3.4, + 13 for 4.0, from TSB-88's SINAD equivalents). That case is outside TSB-88, which assumes mobiles and handhelds; it's an approximation, rougher for digital.</p>
       <h3>Modes</h3>
-      <table class="modes">
-        <thead><tr><th>Mode</th><th title="Signal the receiver needs for reliable use (typical radio)">Needs (dBm)</th><th>Must work</th></tr></thead>
-        <tbody id="modes-body"></tbody>
-      </table>
+      <div id="modes-body" class="mode-cards"></div>
       <p class="hint" id="data-hint" data-for="data">Data rates are typical receive sensitivities for AREDN-class radios on a 10 MHz channel; check your radio's datasheet. Client antennas are assumed aimed at the node. For backbone links between nodes, use the Links tab and the path profile (Fresnel clearance).</p>
-      <p class="hint">"Needs" is the signal a typical radio needs for that mode to work reliably; more negative = more sensitive. After a study, the Results tab rates every mode for each station type.</p>
+      <p class="hint">Voice follows TIA TSB-88: "Needs" = radio sensitivity − static C/N + faded C/N for the voice quality below (Table A-1), the median signal a mobile or handheld in a fading channel needs. Data modes use typical receive levels (TSB-88 has no figure for them).</p>
+      <h3>Coverage criteria (TIA TSB-88)</h3>
+      <div class="grid2">
+        <label title="Delivered Audio Quality at the edge of coverage (TSB-88 Table 3)">Voice quality<select id="q-daq">
+          <option value="3">DAQ 3.0: understandable with slight effort</option>
+          <option value="3.4">DAQ 3.4: repetition rarely needed</option>
+          <option value="4">DAQ 4.0: easily understood</option></select></label>
+        <label title="Share of places that must reach that quality for 'reliable' (TSB-88 Table D 6 and §5.6)">Reliable means<select id="q-target">
+          <option value="0.9">90% of places (LMR)</option>
+          <option value="0.95">95% of places (public safety)</option>
+          <option value="0.97">97% of places (public safety, §5.6)</option></select></label>
+        <label class="span2" title="Spread of real signals around the prediction (TSB-88 §5.3)">Location spread<select id="q-sigma">
+          <option value="8">8 dB: general (TSB-88 default without detailed clutter data)</option>
+          <option value="6.5">6.5 dB: urban (Okumura)</option>
+          <option value="5.6">5.6 dB: detailed terrain and clutter data</option></select></label>
+      </div>
+      <p class="hint">Each map cell gets a <b>tile reliability</b>: the chance a location there reaches the voice quality, from the predicted median, the threshold and the location spread. <b>Reliable</b> range: the average over a distance band stays at or above the target. <b>Usable</b>: at least half. Keep the propagation model's time / location / situation at 50%: TSB-88 applies the spread on top of the median.</p>
 </div>
       <h3>Repeater coordination contours</h3>
       <div class="grid2">
@@ -201,7 +214,7 @@
             <optgroup label="Station type × mode" id="d-mode-cm"></optgroup></select></label>
         <label>Opacity<input id="d-opacity" type="range" min="0.1" max="1" step="0.05" value="0.65"></label>
         <label title="Signals below this are not drawn; blank = the receiver threshold">Floor (dBm)<input id="d-min" type="number" step="any" placeholder="threshold"></label>
-        <label title="Signals at or above this get the strongest colour">Ceiling (dBm)<input id="d-max" type="number" step="any" placeholder="floor + 50"></label>
+        <label title="Signals at or above this get the strongest color">Ceiling (dBm)<input id="d-max" type="number" step="any" placeholder="floor + 50"></label>
         <label>Band (dB)<input id="d-step" type="number" step="any" value="6"></label>
       </div>
       <div id="verdict"></div>
@@ -241,11 +254,17 @@
     <h3 id="ed-title">Location</h3>
     <div class="grid2">
       <label class="span2">Name<input name="name" required></label>
-      <label>Group<input name="group" placeholder="e.g. Repeaters" list="group-names"></label>
-      <label>Colour<input name="color" type="color" value="#e6194b"></label>
+      <label class="span2">Group<input name="group" placeholder="e.g. Repeaters" list="group-names"></label>
+      <div class="span2 color-pick">
+        <div class="color-head"><span>Color</span><span id="ed-color-now" class="swatch big"></span><code id="ed-color-hex"></code>
+          <label class="custom-color" title="Pick any color">Custom…<input name="color" type="color" value="#e6194b"></label></div>
+        <div id="ed-group-swatches" class="swatches groups" hidden></div>
+        <div id="ed-swatches" class="swatches"></div>
+        <button type="button" id="ed-group-all" hidden></button>
+      </div>
       <label>Latitude<input name="lat" type="number" step="any" required></label>
       <label>Longitude<input name="lon" type="number" step="any" required></label>
-      <label>Grid square<input id="ed-grid" placeholder="e.g. FN00ex" maxlength="8" autocomplete="off" title="Maidenhead locator. Type one to move the pin to the centre of that square."></label>
+      <label>Grid square<input id="ed-grid" placeholder="e.g. FN00ex" maxlength="8" autocomplete="off" title="Maidenhead locator. Type one to move the pin to the center of that square."></label>
       <label>Ground elevation<output id="ed-ground">—</output></label>
       <label class="span2">Notes<input name="notes"></label>
     </div>
@@ -328,7 +347,7 @@
 <div id="spot-dialog" class="modal" hidden>
   <form id="spot-form">
     <h3>Find the best spot</h3>
-    <p class="hint" style="margin-top:0">PropMap takes the highest point in each of 36 blocks of the area you drew and ranks them by how much area a station there would cover.</p>
+    <p class="hint" style="margin-top:0">PropMap tries the highest ground in each part of the area you drew (about one spot every 2½ mi, up to 100) and ranks them by how much a station there would cover.</p>
     <div class="grid2">
       <label class="span2">Station to place<select id="sp-radio"></select></label>
       <div id="sp-custom" class="grid2 span2">
@@ -343,7 +362,8 @@
     <div id="sp-results"></div>
     <div class="row gap end">
       <span class="flex"></span>
-      <button type="button" id="sp-cancel">Close</button>
+      <button type="button" id="sp-clear" title="Remove the search area and numbered markers from the map">Clear</button>
+      <button type="button" id="sp-cancel" title="Hide this box; the area and markers stay on the map">Close</button>
       <button type="submit" class="primary" id="sp-go">Search</button>
     </div>
   </form>

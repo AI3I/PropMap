@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analysis, coverage, engine, environment, store, terrain
+from . import analysis, coverage, engine, environment, lmr, store, terrain
 from . import __version__
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -52,6 +52,10 @@ class Model(BaseModel):
     coord_service_dbu: Optional[float] = None        # None = the band's default (environment.coord_levels)
     coord_interference_dbu: Optional[float] = None
     coord_height_m: float = 9.144
+    # TIA TSB-88 coverage criteria (lmr.py): voice quality, area reliability target, location spread
+    daq: float = 3.0
+    rel_target: float = 0.90
+    loc_sigma_db: float = 8.0
 
 
 class Rx(BaseModel):
@@ -394,7 +398,7 @@ LEGACY_SITE_FIELDS = ("power_w", "freq_mhz", "gain_dbi", "loss_db", "radio_id", 
 
 
 def upgrade_sites_v2():
-    """sites_v2: locations keep name, group, colour, position, notes and usual antenna height only."""
+    """sites_v2: locations keep name, group, color, position, notes and usual antenna height only."""
     if store.get_item("meta", "sites_v2"):
         return
     for site in store.list_items("site"):
@@ -409,6 +413,11 @@ def radios_restore_templates():
     have = {r.get("name") for r in store.list_items("radio") if r.get("template")}
     added = [store.put_item("radio", t) for t in _all_templates() if t["name"] not in have]
     return {"restored": len(added)}
+
+
+@app.get("/api/lmr")
+def api_lmr():
+    return lmr.describe()
 
 
 @app.get("/api/coord-levels")

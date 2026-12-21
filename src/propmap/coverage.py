@@ -12,7 +12,7 @@ from xml.sax.saxutils import escape
 import numpy as np
 from PIL import Image
 
-from . import engine, environment as env, terrain
+from . import engine, environment as env, lmr, terrain
 
 C_LIGHT = 299792458.0
 K_FACTOR = 4.0 / 3.0
@@ -37,11 +37,13 @@ def dbm_to_uv(dbm):  # across 50 ohms
 
 
 def s_units(dbm):
-    """IARU R.1 S-meter above 30 MHz: S9 = -93 dBm, 6 dB per unit."""
+    """IARU R.1 S-meter above 30 MHz: S9 = -93 dBm, 6 dB per unit. Labelled IARU: radio meters differ."""
     if dbm >= -93:
-        return f"S9+{round(dbm + 93)}" if dbm > -92.5 else "S9"
-    s = 9 + (dbm + 93) / 6
-    return "S0" if s < 0.5 else f"S{round(s)}"
+        u = f"S9+{round(dbm + 93)}" if dbm > -92.5 else "S9"
+    else:
+        s = 9 + (dbm + 93) / 6
+        u = "S0" if s < 0.5 else f"S{round(s)}"
+    return f"{u} (IARU)"
 
 
 def _hex(c):
@@ -131,20 +133,34 @@ class Study:
     def _grid(self, c, m):
         return self.class_grids[c["key"]][DIR_KEYS[m.get("direction", "two-way")]]
 
-    def req(self, m):
-        """What a mode needs here: its typical-radio level plus the local noise penalty."""
-        return float(m["required_dbm"]) + self.noise_db
+    def req(self, m, c=None):
+        """What a mode needs here for a station type: TSB-88 threshold (static for a fixed station) plus the
+        local noise penalty."""
+        return lmr.mode_threshold(m, self.model, fixed=bool(c and c.get("fixed"))) + self.noise_db
+
+    def sigma(self):
+        return float(self.model.get("loc_sigma_db") or lmr.DEFAULT_SIGMA)
+
+    def target(self):
+        return float(self.model.get("rel_target") or lmr.DEFAULT_TARGET)
+
+    def tile_rel(self, c, m):
+        """TSB-88 tile reliability per cell: probability that a location there reaches the mode's criterion."""
+        g = self._grid(c, m)
+        rel = lmr.tile_reliability(np.where(np.isfinite(g), g - self.req(m, c), -np.inf), self.sigma())
+        return np.where(np.isfinite(g), rel, np.nan)
 
     def class_stats(self, c, m):
         """How usable one mode is for one station type, and out to what distance."""
-        thr = self.req(m)
-        g = self._grid(c, m)
-        in_area = np.isfinite(g)
-        covered = g >= thr
+        # TSB-88: each cell's tile reliability (chance a location there meets the criterion); ranges and
+        # area figures are means of tile reliabilities.
+        rel = self.tile_rel(c, m)
+        in_area = np.isfinite(rel)
+        target = self.target()
         n_area = int(np.count_nonzero(in_area))
-        share = (int(np.count_nonzero(covered)) / n_area) if n_area else 0.0
+        share = float(np.nanmean(rel)) if n_area else 0.0      # service area reliability over the study area
         d = self.dist_km[in_area]
-        cov = covered[in_area]
+        cov = rel[in_area]
         rmax = float(self.radius_km or (d.max() if d.size else 0))
         # Distance rings about 1/100 of the radius wide (1 mi in a 100 mi study). Rings next to the
         # site hold only a few cells, so they don't count until they have enough to mean anything.
@@ -154,20 +170,20 @@ class Study:
         tot = np.bincount(idx, minlength=nb)
         hit = np.bincount(idx, weights=cov, minlength=nb)
         frac = np.where(tot > 0, hit / np.maximum(tot, 1), np.nan)
-
-        def reach(level):
+        def reach(level, fr=frac):
             for k in range(nb):
-                if tot[k] >= 12 and frac[k] < level:
+                if tot[k] >= 12 and fr[k] < level:
                     return round(k * bw, 2)
             return round(rmax, 2)
 
-        far = float(np.percentile(d[cov], 98)) if cov.any() else 0.0
+        works = cov >= 0.5
+        far = float(np.percentile(d[works], 98)) if works.any() else 0.0
         # Finer rings for the client's "by distance" table (25 mi / 40 km bands).
         rb = max(rmax / 64, 0.25)
         rn = max(1, int(math.ceil(rmax / rb)))
         ri = np.clip((d / rb).astype(int), 0, rn - 1)
         rings = {"bw_km": round(rb, 4), "tot": np.bincount(ri, minlength=rn).tolist(),
-                 "hit": np.bincount(ri, weights=cov, minlength=rn).astype(int).tolist()}
+                 "hit": np.round(np.bincount(ri, weights=cov, minlength=rn), 1).tolist()}
         rating = ("Excellent" if share >= 0.8 else "Good" if share >= 0.6 else "Fair" if share >= 0.35
                   else "Limited" if share >= 0.1 else "Very limited")
         note = ""
@@ -185,8 +201,9 @@ class Study:
                 elif diff <= -1:
                     note = f"Limited by the site's {site_w:g} W, not by this station."
         return {"class": c["key"], "mode": m["key"], "share": round(share, 3), "rating": rating,
-                "area_km2": round(int(np.count_nonzero(covered)) * (self.res_m / 1000) ** 2, 1),
-                "solid_km": reach(0.8), "usable_km": reach(0.5), "far_km": round(far, 2), "note": note, "rings": rings}
+                "area_km2": round(int(np.count_nonzero(cov >= target)) * (self.res_m / 1000) ** 2, 1),
+                "solid_km": reach(target), "usable_km": reach(0.5), "target": target, "need_dbm": round(self.req(m, c), 1),
+                "far_km": round(far, 2), "note": note, "rings": rings}
 
     def summary(self):
         thr = self.rx["threshold_dbm"]
@@ -206,7 +223,8 @@ class Study:
                 "covered_km2": round(int(np.count_nonzero(covered)) * cell_km2, 1), "sites": per_site,
                 "lat_mid": lat_mid, "radius_km": self.radius_km, "env": self.env_info,
                 "classes": [{k: c.get(k) for k in ("key", "name", "power_w", "gain_dbi", "height_m")} for c in self.classes],
-                "modes": [{k: m.get(k) for k in ("key", "name", "required_dbm", "direction", "note")} for m in self.modes],
+                "modes": [{k: m.get(k) for k in ("key", "name", "required_dbm", "tech", "ref_dbm", "direction", "note")} for m in self.modes],
+                "criteria": {"daq": float(self.model.get("daq") or lmr.DEFAULT_DAQ), "target": self.target(), "sigma_db": self.sigma()},
                 "matrix": [self.class_stats(c, m) for m in self.modes for c in self.classes],
                 "coord": self.coord_stats()}
 
@@ -250,8 +268,9 @@ class Study:
             for k in self.classes:
                 v = float(self._grid(k, m)[r, c])
                 if math.isfinite(v):
-                    mg = v - self.req(m)
-                    row.append({"name": k["name"], "margin_db": round(mg, 1), "ok": mg >= 0})
+                    mg = v - self.req(m, k)
+                    rl = float(lmr.tile_reliability(mg, self.sigma()))
+                    row.append({"name": k["name"], "margin_db": round(mg, 1), "reliability": round(rl, 3), "ok": rl >= self.target()})
             if row:
                 modes.append({"name": m["name"], "classes": row})
         return out, modes
@@ -262,14 +281,15 @@ class Study:
         hi = lo + 50 if max_dbm is None else max_dbm
         grid = self.best
         margin = mode.startswith("cm:")
-        if margin:   # station type x mode: colour by margin over that mode's requirement
+        if margin:   # station type x mode: color by margin over that mode's requirement
             _, ck, mk = (mode.split(":") + ["", ""])[:3]
             c = next((x for x in self.classes if x["key"] == ck), None)
             m = next((x for x in self.modes if x["key"] == mk), None)
             if c is None or m is None:
                 raise KeyError(mode)
             grid = self._grid(c, m)
-            thr = self.req(m)
+            thr = self.req(m, c)
+            rel = self.tile_rel(c, m)
             dir_label = {"two-way": "both ways", "up": "you → site", "down": "site → you"}[m.get("direction", "two-way")]
             lo = thr if min_dbm is None else min_dbm
             hi = lo + 50 if max_dbm is None else max_dbm
@@ -318,6 +338,21 @@ class Study:
                 else:
                     lab = f"≥ {a:.0f} dBm" if k == nb - 1 else f"{a:.0f} … {a + step:.0f}"
                     legend.append({"label": lab, "sub": s_units(a), "color": "#%02x%02x%02x" % tuple(lut[k])})
+            if margin and min_dbm is None:   # TSB-88 tile reliability bands instead of raw margin
+                rgba[:] = 0
+                legend = []
+                t = self.target()
+                bands = [(0.97, 1.01, (0, 104, 55), "≥ 97%"), (0.95, 0.97, (49, 163, 84), "95 … 97%"),
+                         (t, 0.95, (120, 198, 121), f"{t * 100:.0f} … 95%") if t < 0.95 else None,
+                         (0.75, t, (254, 196, 79), f"75 … {t * 100:.0f}%"), (0.5, 0.75, (236, 112, 20), "50 … 75%")]
+                for b in bands:
+                    if not b:
+                        continue
+                    lo_, hi_, col, lab = b
+                    mm = (rel >= lo_) & (rel < hi_)
+                    rgba[mm, :3] = col
+                    rgba[mm, 3] = 255
+                    legend.append({"label": lab, "sub": f"of places reach it · {dir_label}", "color": "#%02x%02x%02x" % col})
         buf = io.BytesIO()
         Image.fromarray(rgba, "RGBA").save(buf, "PNG", optimize=False, compress_level=6)
         return buf.getvalue(), legend
@@ -372,9 +407,10 @@ def get_study(sid):
 
 
 DEFAULT_CLASSES = [
-    {"key": "handheld", "name": "Handheld", "power_w": 5, "gain_dbi": -2, "height_m": 1.524},
-    {"key": "mobile", "name": "Mobile", "power_w": 50, "gain_dbi": 2, "height_m": 1.524},
-    {"key": "base", "name": "Base", "power_w": 50, "gain_dbi": 4, "height_m": 9.144},
+    # handheld: TSB-88 Table D 4 antenna (gain None); mobile: quarter-wave at roof center, Table D 3 (-1 dBd)
+    {"key": "handheld", "name": "Handheld", "power_w": 5, "gain_dbi": None, "portable": True, "height_m": 1.524},
+    {"key": "mobile", "name": "Mobile", "power_w": 50, "gain_dbi": 1.15, "height_m": 1.524},
+    {"key": "base", "name": "Base", "power_w": 50, "gain_dbi": 4, "height_m": 9.144, "fixed": True},
 ]
 
 
@@ -382,10 +418,10 @@ DIR_KEYS = {"two-way": "two", "up": "up", "down": "down"}
 
 # Signal each mode needs for reliable use with a typical radio (dBm), and which way it must work.
 DEFAULT_MODES = [
-    {"key": "fm", "name": "FM voice", "required_dbm": -113, "direction": "two-way",
-     "note": "Clean, low-noise FM (about 20 dB SINAD). Readable but noisy down to about -119 dBm."},
-    {"key": "digital", "name": "Digital voice", "required_dbm": -117, "direction": "two-way",
-     "note": "DMR, P25, D-STAR, YSF, M17: clear to about 1% bit errors, then drops out abruptly."},
+    {"key": "fm", "name": "FM voice", "tech": "fm25", "ref_dbm": -119.0, "direction": "two-way",
+     "note": "TSB-88 Table A-1, analog FM ±5 kHz: faded threshold for the DAQ from the 12 dB SINAD sensitivity."},
+    {"key": "digital", "name": "Digital voice", "tech": "dmr", "ref_dbm": -119.0, "direction": "two-way",
+     "note": "TSB-88 Table A-1, DMR: faded threshold for the DAQ from the 5% BER sensitivity."},
     {"key": "aprs", "name": "APRS 1200", "required_dbm": -110, "direction": "two-way",
      "note": "Your beacon must reach a digipeater or igate, and its packets must reach you; needs clean audio."},
     {"key": "pkt1200", "name": "Packet 1200", "required_dbm": -110, "direction": "two-way",
@@ -413,7 +449,9 @@ def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=None, cl
         m.setdefault("name", m["key"])
         if m.get("direction") not in DIR_KEYS:
             m["direction"] = "two-way"
-        m["required_dbm"] = float(m.get("required_dbm") if m.get("required_dbm") is not None else rx["threshold_dbm"])
+        if m.get("tech") not in lmr.TECH and m.get("required_dbm") is None:
+            m["required_dbm"] = rx["threshold_dbm"]
+        m["required_dbm"] = round(lmr.mode_threshold(m, model), 1)   # TSB-88 faded performance threshold for voice
     for i, c in enumerate(classes):
         c.setdefault("key", f"c{i}")
         if not 0.5 <= float(c.get("height_m") or 0) <= 3000:
@@ -469,6 +507,7 @@ def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=None, cl
 
     class_grids = {}
     for c in classes:
+        c["gain_dbi"] = round(lmr.station_gain_dbi(c, f_net), 2)   # a handheld left blank: TSB-88 Table D 4
         c["clutter_db"] = round(env.clutter_loss_db(f_net, c["height_m"], clutter), 1)
         if c.get("indoor"):      # building entry loss, on top of the clutter outside
             c["building_db"] = round(float(c["building_db"]) if c.get("building_db") is not None else env.building_loss_db(f_net), 1)
@@ -542,7 +581,7 @@ def estimate_reach(sites, model, rx, classes=None, modes=None, units="imperial")
         return limit
 
     if st.classes and st.modes:
-        reach = max(fringe(st._grid(c, m), st.req(m)) for c in st.classes for m in st.modes)
+        reach = max(fringe(st._grid(c, m), st.req(m, c)) for c in st.classes for m in st.modes)
     else:
         reach = fringe(st.best, float(rx["threshold_dbm"]) + st.noise_db)
     unit = 1.609344 if units == "imperial" else 1.0
@@ -678,7 +717,8 @@ def path_profile(a, b, model, rx_default):
         "loss_db": round(itm["loss_db"], 1), "fspl_db": round(itm["fspl_db"], 1),
         "excess_db": round(itm["loss_db"] - itm["fspl_db"], 1),
         "clutter_a_db": round(ca, 1), "clutter_b_db": round(cb, 1), "noise_db": round(noise_db, 1),
-        "mode": itm["mode_name"], "itm_warnings": itm["warnings"],
+        "mode": ("diffraction over terrain (path blocked)" if obstructed and itm["mode"] == 1 else itm["mode_name"]),
+        "itm_warnings": itm["warnings"],
         "worst_fresnel": round(float(ratio[worst_i]), 2) if math.isfinite(ratio[worst_i]) else None,
         "worst_at_km": round(float(dist[worst_i]) / 1000, 2),
         "obstructed": obstructed,

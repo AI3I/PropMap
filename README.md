@@ -13,6 +13,9 @@ hold at full rate?*
 
 - **Study types**: signal strength, simplex / base station, repeater, packet / APRS (digipeaters, igates, BBSes, nodes), data link / mesh
   (AREDN, microwave, Wi-Fi) or plain signal strength. Each shows only the settings it needs.
+- **TIA TSB-88 coverage criteria**: voice quality (DAQ), faded thresholds from Table A-1 for
+  FM, DMR, P25 and NXDN, tile reliability with a lognormal location spread, and handheld antenna
+  losses from Table D 4, the same method land mobile engineers use.
 - **Plain-language results**: every station type (handheld, handheld indoors, mobile, base, or dish / panel
   / omni / Wi-Fi device) is rated for every mode (FM, digital voice, APRS, packet 1200 /
   9600, or MCS data rates), with reliable and usable range rings on the map and a

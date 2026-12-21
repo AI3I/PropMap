@@ -340,7 +340,7 @@ EOF
 				if ((r[2] == "" && r[1] == p) || (r[2] != "" && p + 0 >= r[1] + 0 && p + 0 <= r[2] + 0)) { print $1; exit } } }')
 		if have semanage && { [ -z "$PORT_TYPE" ] || [ "$PORT_TYPE" = http_port_t ]; }; then
 			if [ -z "$PORT_TYPE" ]; then
-				semanage port -a -t http_port_t -p tcp "$LISTEN_PORT" && log "SELinux: labelled tcp/$LISTEN_PORT as http_port_t"
+				semanage port -a -t http_port_t -p tcp "$LISTEN_PORT" && log "SELinux: labeled tcp/$LISTEN_PORT as http_port_t"
 			fi
 			setsebool -P httpd_can_network_relay 1 && log "SELinux: httpd_can_network_relay on (nginx may proxy to web ports only)"
 		else

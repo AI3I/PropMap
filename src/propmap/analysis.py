@@ -7,7 +7,7 @@ from collections import OrderedDict
 import numpy as np
 from PIL import Image
 
-from . import coverage, engine, environment as env, terrain
+from . import coverage, engine, environment as env, lmr, terrain
 
 
 # ---------------------------------------------------------------- link planner
@@ -81,7 +81,7 @@ def view_grid(st, view):
         c = next((x for x in st.classes if x["key"] == ck), None)
         m = next((x for x in st.modes if x["key"] == mk), None)
         if c and m:
-            return st._grid(c, m), st.req(m)
+            return st._grid(c, m), st.req(m, c)
     raise KeyError(view)
 
 
@@ -148,7 +148,18 @@ def compare(a_id, b_id, view):
 
 # ---------------------------------------------------------------- best spot
 
-def best_spots(bounds, station, cls, mode, model, rx, radius_km, grid_n=6, top=8):
+SPOT_SPACING_KM = 4.0     # about one candidate every 2.5 mi
+SPOT_MIN_SIDE, SPOT_MAX_SIDE = 3, 10   # blocks per side: at least 3 x 3, at most 10 x 10 (100 candidates)
+
+
+def _dist_km(a, b):
+    """Great-circle distance between two {lat, lon} points (km)."""
+    p1, p2 = math.radians(a["lat"]), math.radians(b["lat"])
+    dl = math.radians(b["lon"] - a["lon"])
+    return 6371.0 * math.acos(min(1.0, math.sin(p1) * math.sin(p2) + math.cos(p1) * math.cos(p2) * math.cos(dl)))
+
+
+def best_spots(bounds, station, cls, mode, model, rx, radius_km, top=8):
     """Rank hilltops inside bounds by how much area a station placed there would cover.
 
     bounds: [[south, west], [north, east]]; station: height_m/power_w/gain_dbi/loss_db/freq_mhz;
@@ -169,12 +180,17 @@ def best_spots(bounds, station, cls, mode, model, rx, radius_km, grid_n=6, top=8
     nb = terrain.bbox_around(n, e, radius_km * 1000)
     mos = terrain.mosaic(sb[0], sb[1], nb[2], nb[3], zoom)
 
-    # Candidates: the highest DEM point in each block of a grid_n x grid_n split of the area.
+    # Candidates: the highest DEM point in each block of the area, with the blocks sized to about
+    # SPOT_SPACING_KM, so a bigger area gets more candidates rather than coarser ones.
+    h_km = (n - s) * 111.2
+    w_km = (e - w) * 111.2 * math.cos(math.radians((s + n) / 2))
+    ny = min(max(math.ceil(h_km / SPOT_SPACING_KM), SPOT_MIN_SIDE), SPOT_MAX_SIDE)
+    nx = min(max(math.ceil(w_km / SPOT_SPACING_KM), SPOT_MIN_SIDE), SPOT_MAX_SIDE)
     cands = []
-    for i in range(grid_n):
-        for j in range(grid_n):
-            bs, bn = s + (n - s) * i / grid_n, s + (n - s) * (i + 1) / grid_n
-            bw, be = w + (e - w) * j / grid_n, w + (e - w) * (j + 1) / grid_n
+    for i in range(ny):
+        for j in range(nx):
+            bs, bn = s + (n - s) * i / ny, s + (n - s) * (i + 1) / ny
+            bw, be = w + (e - w) * j / nx, w + (e - w) * (j + 1) / nx
             xa, ya = terrain.lonlat_to_px(bw, bn, mos.zoom)
             xb, yb = terrain.lonlat_to_px(be, bs, mos.zoom)
             c0, c1 = int(xa - mos.px0), int(math.ceil(xb - mos.px0))
@@ -187,9 +203,18 @@ def best_spots(bounds, station, cls, mode, model, rx, radius_km, grid_n=6, top=8
             lon, lat = terrain.px_to_lonlat(mos.px0 + max(c0, 0) + cc + 0.5, mos.py0 + max(r0, 0) + rr + 0.5, mos.zoom)
             cands.append({"lat": lat, "lon": lon, "ground_m": float(block[rr, cc])})
 
-    need = float(mode["required_dbm"]) + env.noise_penalty_db(f, model.get("noise") or "none")
+    # Neighboring blocks often both pick the same ridge where it crosses their shared edge: keep
+    # only the higher of any two candidates closer than half a block.
+    min_km = 0.5 * min(h_km / ny, w_km / nx)
+    kept = []
+    for cd in sorted(cands, key=lambda c: -c["ground_m"]):
+        if all(_dist_km(cd, k) >= min_km for k in kept):
+            kept.append(cd)
+    cands = kept
+
+    need = lmr.mode_threshold(mode, model, fixed=bool(cls.get("fixed"))) + env.noise_penalty_db(f, model.get("noise") or "none")
     c_h = float(cls["height_m"])
-    c_net = float(cls.get("gain_dbi") or 0) - float(cls.get("loss_db") or 0)
+    c_net = lmr.station_gain_dbi(cls, f) - float(cls.get("loss_db") or 0)
     c_clutter = env.clutter_loss_db(f, c_h, clutter)
     site_tpl = {"height_m": float(station["height_m"]), "power_w": float(station.get("power_w") or 0),
                 "gain_dbi": float(station.get("gain_dbi") or 0), "loss_db": float(station.get("loss_db") or 0),
@@ -227,4 +252,5 @@ def best_spots(bounds, station, cls, mode, model, rx, radius_km, grid_n=6, top=8
         c["ground_m"] = round(c["ground_m"], 1)
     saturated = len(cands) > 1 and cands[0]["share"] >= 0.95 and cands[min(3, len(cands) - 1)]["share"] >= 0.95
     return {"candidates": cands[:top], "searched": len(cands), "elapsed_s": round(time.time() - t0, 1),
-            "need_dbm": round(need, 1), "saturated": saturated}
+            "need_dbm": round(need, 1), "saturated": saturated, "blocks": [nx, ny],
+            "block_km": [round(w_km / nx, 1), round(h_km / ny, 1)]}

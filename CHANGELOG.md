@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.1.1 — 2026-12-21
+
+- Voice coverage now follows **TIA TSB-88.1-D**, the land mobile industry method, instead of
+  PropMap's own thresholds:
+  - each voice mode has a technology (wide / narrow FM, DMR, P25, NXDN) and your radio's
+    reference sensitivity; the signal needed is the faded performance threshold
+    (sensitivity − static Cs/N + faded Cf/N, Table A-1) for the chosen voice quality, DAQ 3.0 by
+    default (wide FM at −119 dBm sensitivity: −106 dBm);
+  - every map cell gets a tile reliability (chance a location there reaches it, lognormal
+    σ = 8 dB by default); reliable range = average ≥ 90% (LMR; 95% / 97% for public safety),
+    usable = ≥ 50%; station-type maps are colored by tile reliability;
+  - handhelds default to TSB-88 Table D 4 antenna figures (−10 dBd on 2 m, −6 dBd on 70 cm, body
+    loss included) instead of a flat −2 dBi; the mobile to a roof-center quarter-wave (−1 dBd);
+  - Settings → Coverage criteria picks DAQ, reliability target and location spread.
+  The short-lived FM "usable at −119 dBm" setting is replaced by this.
+- Station types can be marked **Fixed** (outdoor antenna above the clutter; Base by default):
+  voice then uses a static threshold, sensitivity + the TSB-88 Table 3 SINAD equivalent above
+  12 dB SINAD (−114 dBm for DAQ 3.0 at −119 dBm), since such antennas don't see mobile fading.
+  Outside TSB-88 and labelled as an approximation.
+- S-units are marked "(IARU)" (S9 = −93 dBm): radios' FM meters read differently.
+- Path profiles no longer call a terrain-blocked path "line of sight" (ITM's name for its
+  smooth-earth regime); it reads "diffraction over terrain (path blocked)".
+- Best spot: clicking **⌖ Best spot** again clears the previous area and markers and starts
+  over (its prompt was being erased, so it looked stuck); a **Clear** button does the same
+  without starting a new search.
+- Best spot: the search area is drawn as a hot-pink dashed outline on a white casing (it was a
+  thin black dotted line); the dialog is now a panel docked at the right, so the area and
+  numbered markers stay visible; after a search its button reads **Search again**; clicking a
+  result row zooms to that spot and opens it.
+- Best spot scales with the area: blocks of about 2½ mi (3 × 3 to 10 × 10) instead of a fixed
+  6 × 6, and near-duplicate candidates on a shared ridge are dropped.
+- Locations take their group's color by default (in the editor and on CSV import), and the
+  editor can recolor a whole group.
+- Location color is picked from a 64-swatch palette (15 hues in four tones plus grays), a row
+  of the colors your groups already use, or **Custom…** for any color.
+- American spelling throughout (color, meters, center, modeled…). CSV import still accepts a
+  `colour` column.
+
 ## 1.1.0 — 2026-12-21
 
 - Coordination contours follow the band by default (2 m 37 / 19, 70 cm 39 / 21 dBu as in FCC
@@ -8,7 +46,7 @@
   service level with the VHF interference level.
 - New station type **Handheld indoors**: a handheld with ITU-R P.2109 building entry loss
   (about 14 dB).
-- Locations are places only (name, group, colour, position, notes, usual antenna height). The
+- Locations are places only (name, group, color, position, notes, usual antenna height). The
   equipment is chosen per study in the Study tab's **Transmitter**: a radio profile (template
   or your own) or entered details, plus antenna height (starting at the location's usual
   height), azimuth and repeater receive site. Existing locations lose their radio fields on
@@ -22,7 +60,7 @@
 - One study site at a time: click a location (or pick it on the Study tab) and run. The
   per-location transmit ticks are gone; several sites can still be combined on purpose for a
   linked system or mesh ("Add another site to this study").
-- The study site is drawn as a labelled, pulsing marker; other locations are small pins that
+- The study site is drawn as a labeled, pulsing marker; other locations are small pins that
   can be hidden with the "Other locations" layer.
 - Running a study clears the previous one and zooms to the new one.
 - Standing settings (station types, modes, coordination contours, signal-map receiver,
@@ -33,14 +71,14 @@
   the fringe.
 - Radius and resolution are each one control: an Auto toggle plus a slider (radius in 5 mi /
   5 km steps; resolution in five cell sizes). After a run they show what Auto used.
-- Results: the colour scale's "Top" is now "Ceiling". Link planner: From (A) and To (B) each
+- Results: the color scale's "Top" is now "Ceiling". Link planner: From (A) and To (B) each
   get a full line.
 - Long jobs (studies, link checks, best spot) show an amber, shimmering status with a running
   clock; after a job of the same kind has run, it shows "0:12 of about 0:50" and a progress bar.
 - Each study type rates only the modes that fit it: FM and digital voice for repeater and
   simplex, APRS / packet 1200 / 9600 for packet. Previously every mode was rated and the rings
   followed whichever voice mode reached farthest.
-- Range rings are drawn for every mode in the study, one loud colour per mode (hot pink, violet,
+- Range rings are drawn for every mode in the study, one loud color per mode (hot pink, violet,
   black) on a white casing; a solid line is the reliable range, dashed the usable range. Chips on
   the Results tab turn each mode's rings on and off.
 - Study types are ordered signal strength, simplex, repeater, packet / APRS, data link.

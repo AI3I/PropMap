@@ -43,7 +43,7 @@ def itm_height(h, kind):
 
 
 def clutter_loss_db(f_mhz, h, kind):
-    """Loss from the clutter top down to an antenna at h metres (0 if the antenna is above it)."""
+    """Loss from the clutter top down to an antenna at h meters (0 if the antenna is above it)."""
     _, R, model = CLUTTER.get(kind or "none", CLUTTER["none"])
     h = float(h)
     if not model or h >= R:

@@ -43,10 +43,10 @@ const BANDS = [
 
 // Legal power limits (W) and one-line tips, by band name.
 const BAND_EXTRA = {
-  "15 m": { tip: "Only ground wave is modelled; real 15 m range is mostly skywave." },
-  "12 m": { tip: "Only ground wave is modelled; real 12 m range is mostly skywave." },
-  "10 m FM": { tip: "Ground wave modelled. Near solar maximum, skip can carry 10 m far beyond this map." },
-  "6 m FM": { tip: "Bends over terrain well. Summer sporadic-E openings can reach 1,000+ mi (not modelled)." },
+  "15 m": { tip: "Only ground wave is modeled; real 15 m range is mostly skywave." },
+  "12 m": { tip: "Only ground wave is modeled; real 12 m range is mostly skywave." },
+  "10 m FM": { tip: "Ground wave modeled. Near solar maximum, skip can carry 10 m far beyond this map." },
+  "6 m FM": { tip: "Bends over terrain well. Summer sporadic-E openings can reach 1,000+ mi (not modeled)." },
   "2 m FM": { tip: "The all-round repeater band: bends over hills better than 70 cm." },
   "2 m APRS": { tip: "APRS: a short packet only needs a few dB of margin, but must reach a digipeater or igate." },
   "1.25 m": { tip: "Behaves between 2 m and 70 cm; fewer radios on the band." },
@@ -55,11 +55,11 @@ const BAND_EXTRA = {
   "23 cm": { tip: "Mostly line of sight; trees and buildings cost real dB. Antenna height matters most." },
   "13 cm": { tip: "Line of sight only: point-to-point links with dishes. Check the path profile's Fresnel clearance." },
   "5 cm": { tip: "Line of sight only: point-to-point links with dishes. Check the path profile's Fresnel clearance." },
-  "3 cm": { tip: "Line of sight only; rain fade matters at 10 GHz (not modelled)." },
+  "3 cm": { tip: "Line of sight only; rain fade matters at 10 GHz (not modeled)." },
   "CB ch 19": { max: 4, tip: "4 W AM limit (12 W PEP SSB). Near solar maximum, skip brings distant signals." },
   "CB ch 9 (emergency)": { max: 4, tip: "4 W AM limit. Monitored for emergencies in some areas." },
   "FRS ch 1": { max: 2, tip: "2 W limit, fixed antenna, no repeaters: expect short range." },
-  "GMRS ch 20 (462.675)": { max: 50, tip: "Up to 50 W (5 W typical handheld); repeaters allowed. Licence required." },
+  "GMRS ch 20 (462.675)": { max: 50, tip: "Up to 50 W (5 W typical handheld); repeaters allowed. License required." },
   "GMRS repeater input": { max: 50, tip: "Repeater input: what the repeater hears from you; up to 50 W." },
   "MURS ch 1": { max: 2, tip: "2 W limit, no repeaters; external antennas allowed." },
   "MURS ch 4 / 5": { max: 2, tip: "2 W limit, no repeaters; external antennas allowed." },
