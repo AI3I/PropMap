@@ -1,0 +1,7 @@
+.git
+.venv
+data
+core/build
+core/*.so
+**/__pycache__
+*.pyc

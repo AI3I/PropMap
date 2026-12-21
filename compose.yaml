@@ -1,0 +1,15 @@
+# docker compose up -d   →  http://localhost:8095
+services:
+  propmap:
+    build: .
+    image: propmap:1.0.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8095:8095"     # put a reverse proxy in front, or use "8095:8095"
+    volumes:
+      - propmap-data:/data
+    environment:
+      # PROPMAP_MAX_CELLS: "300000"   # lower = faster studies on slow hardware
+      TZ: UTC
+volumes:
+  propmap-data:

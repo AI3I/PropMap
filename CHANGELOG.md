@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.0 — 2026-12-21
+
+First stable release.
+
+- Installer for Debian, Ubuntu, Raspberry Pi OS, Fedora, RHEL / Rocky / Alma, openSUSE,
+  Arch and Alpine: installs dependencies, builds and self-tests the engine, runs under
+  systemd or OpenRC, and can publish behind nginx with Let's Encrypt and a login
+  (`--domain`, `--email`, `--auth`). SELinux aware: labels the port as http_port_t and
+  restores file labels. Uninstaller included.
+- Docker / Podman image and compose file
+- Documentation: installation, user guide, model notes, API
+- Fetches NTIA ITM automatically when the source has no git submodule
+- `/api/version`; `make ARCHFLAGS=` for portable builds
+
 ## 0.2.0 — 2026-12-21
 
 - Station types (handheld / mobile / base) × modes (FM, digital voice, APRS, 1200/9600 packet)

@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import analysis, coverage, engine, environment, store, terrain
+from . import __version__
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
@@ -22,7 +23,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="PropMap", docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
+app = FastAPI(title="PropMap", version=__version__, docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
 _compute = asyncio.Semaphore(1)   # one study at a time: each already uses every core
 
 
@@ -376,6 +377,11 @@ def radios_restore_templates():
     have = {r.get("name") for r in store.list_items("radio") if r.get("template")}
     added = [store.put_item("radio", t) for t in _all_templates() if t["name"] not in have]
     return {"restored": len(added)}
+
+
+@app.get("/api/version")
+def api_version():
+    return {"version": __version__}
 
 
 @app.get("/api/settings")

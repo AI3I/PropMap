@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+# PropMap for OpenRC (Alpine, Gentoo, Artix). Installed as /etc/init.d/propmap by install.sh.
+
+name="PropMap"
+description="RF propagation mapping service"
+command_user="propmap:propmap"
+supervisor=supervise-daemon
+directory="/opt/PropMap"
+output_log="/var/log/propmap.log"
+error_log="/var/log/propmap.log"
+
+depend() {
+	need net
+	after firewall
+}
+
+start_pre() {
+	[ -r /etc/propmap.env ] && . /etc/propmap.env
+	export PROPMAP_DB="${PROPMAP_DB:-/var/lib/propmap/propmap.db}"
+	export PROPMAP_TERRAIN_CACHE="${PROPMAP_TERRAIN_CACHE:-/var/lib/propmap/terrarium}"
+	[ -n "${PROPMAP_MAX_CELLS:-}" ] && export PROPMAP_MAX_CELLS
+	command="/opt/PropMap/.venv/bin/uvicorn"
+	command_args="propmap.server:app --app-dir /opt/PropMap/src --host ${PROPMAP_HOST:-127.0.0.1} --port ${PROPMAP_PORT:-8095} --proxy-headers"
+	checkpath -f -o "$command_user" -m 0644 /var/log/propmap.log
+}

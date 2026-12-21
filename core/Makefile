@@ -4,8 +4,10 @@
 ITM      := ../third_party/itm
 BUILD    := build
 CXX      ?= g++
-# -march=native tunes for the build machine (x86 or ARM such as a Raspberry Pi); override for portable builds.
-CXXFLAGS ?= -O3 -march=native -fPIC -fopenmp -std=c++17 -w
+# ARCHFLAGS tunes for the build machine (x86 or ARM such as a Raspberry Pi).
+# For a build that runs on any CPU of this architecture (packages, containers): make ARCHFLAGS=
+ARCHFLAGS ?= -march=native
+CXXFLAGS ?= -O3 $(ARCHFLAGS) -fPIC -fopenmp -std=c++17 -w
 ITM_SRC  := $(wildcard $(ITM)/src/*.cpp)
 PATCHED  := $(patsubst $(ITM)/src/%.cpp,$(BUILD)/src/%.cpp,$(ITM_SRC))
 HDRS     := $(patsubst $(ITM)/include/%.h,$(BUILD)/include/%.h,$(wildcard $(ITM)/include/*.h))
