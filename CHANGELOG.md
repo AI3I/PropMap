@@ -1,5 +1,57 @@
 # Changelog
 
+## 1.1.0 — 2026-12-21
+
+- Coordination contours follow the band by default (2 m 37 / 19, 70 cm 39 / 21 dBu as in FCC
+  land-mobile practice; other bands from the same trend), and the interference contour now
+  uses the level reached 10% of the time, F(50,10). The old fixed 39 / 19 mixed the UHF
+  service level with the VHF interference level.
+- New station type **Handheld indoors**: a handheld with ITU-R P.2109 building entry loss
+  (about 14 dB).
+- Locations are places only (name, group, colour, position, notes, usual antenna height). The
+  equipment is chosen per study in the Study tab's **Transmitter**: a radio profile (template
+  or your own) or entered details, plus antenna height (starting at the location's usual
+  height), azimuth and repeater receive site. Existing locations lose their radio fields on
+  first start; the locations CSV drops its radio columns.
+- Results lead with the **reliable** range (8 in 10 places at that distance work), with the
+  usable range (half do) beneath; "solid" is renamed "reliable". The Excellent … Very limited
+  rating is no longer shown: it measured share of the study area, which Auto radius made
+  meaningless.
+- Place search in the header: address, city, ZIP, grid square or coordinates; the result
+  marker's popup can pin the spot. Addresses use OpenStreetMap Nominatim via the server.
+- One study site at a time: click a location (or pick it on the Study tab) and run. The
+  per-location transmit ticks are gone; several sites can still be combined on purpose for a
+  linked system or mesh ("Add another site to this study").
+- The study site is drawn as a labelled, pulsing marker; other locations are small pins that
+  can be hidden with the "Other locations" layer.
+- Running a study clears the previous one and zooms to the new one.
+- Standing settings (station types, modes, coordination contours, signal-map receiver,
+  propagation model) moved to a new Settings tab; Display is renamed Results. The header
+  Run button is outlined when settings have changed since the last study.
+- Radius **Auto** (the default): a quick, coarse look far out finds where coverage thins to
+  1 location in 10, and the study is sized to that, so there's no re-running wider to find
+  the fringe.
+- Radius and resolution are each one control: an Auto toggle plus a slider (radius in 5 mi /
+  5 km steps; resolution in five cell sizes). After a run they show what Auto used.
+- Results: the colour scale's "Top" is now "Ceiling". Link planner: From (A) and To (B) each
+  get a full line.
+- Long jobs (studies, link checks, best spot) show an amber, shimmering status with a running
+  clock; after a job of the same kind has run, it shows "0:12 of about 0:50" and a progress bar.
+- Each study type rates only the modes that fit it: FM and digital voice for repeater and
+  simplex, APRS / packet 1200 / 9600 for packet. Previously every mode was rated and the rings
+  followed whichever voice mode reached farthest.
+- Range rings are drawn for every mode in the study, one loud colour per mode (hot pink, violet,
+  black) on a white casing; a solid line is the reliable range, dashed the usable range. Chips on
+  the Results tab turn each mode's rings on and off.
+- Study types are ordered signal strength, simplex, repeater, packet / APRS, data link.
+  "APRS / packet node" is now "Packet / APRS" (digipeaters, igates, BBSes, nodes) and keeps
+  your frequency instead of forcing 144.390.
+- Frequencies are shown and entered to four decimals (146.5200 MHz).
+- Default repeater offsets follow the ARRL band plans by sub-band: 6 m −500 kHz for 51 MHz
+  outputs and −1 MHz for 52–53 MHz; 33 cm −12 MHz for 918–921 MHz and −25 MHz for 927 MHz;
+  +12 MHz added as a 23 cm choice.
+- The locations CSV no longer has a `transmit` column (it is ignored on import).
+
 ## 1.0.0 — 2026-12-21
 
 First stable release.

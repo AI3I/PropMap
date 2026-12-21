@@ -70,6 +70,25 @@ def noise_penalty_db(f_mhz, kind):
     return max(10 * math.log10((fa + fr - 1) / fr), 0.0)
 
 
+def building_loss_db(f_mhz):
+    """Building entry loss, ITU-R P.2109 median for a traditional (not thermally efficient) building,
+    horizontal path. About 14 dB from VHF to 23 cm."""
+    lf = math.log10(min(max(float(f_mhz), 80.0), 100000.0) / 1000.0)
+    mu1 = 12.64 + 3.72 * lf + 0.96 * lf * lf      # r + s log f + t (log f)^2, elevation 0
+    mu2 = 9.1 - 3.0 * lf                          # w + x log f
+    return 10 * math.log10(10 ** (mu1 / 10) + 10 ** (mu2 / 10) + 10 ** (-3.0 / 10))
+
+
+# Repeater coordination contours. FCC land-mobile values (47 CFR 90.35/90.187/90.621/90.723):
+# 150-174 MHz 37 / 19 dBu, 220 MHz 38, 421-512 MHz 39 / 21, 800-900 MHz 40 / 22; service at F(50,50),
+# interference at F(50,10). They follow 37 + 4.2 log10(f / 155 MHz) to within half a dB, with the
+# interference contour 18 dB below service, so the same rule fills in the amateur bands they don't
+# cover (10 m, 6 m, 23 cm).
+def coord_levels(f_mhz):
+    svc = round(37 + 4.2 * math.log10(max(float(f_mhz), 20.0) / 155.0))
+    return float(svc), float(svc - 18)
+
+
 def describe():
     return {"clutter": {k: {"label": v[0], "height_m": v[1]} for k, v in CLUTTER.items()},
             "noise": {k: {"label": v[0]} for k, v in NOISE.items()}}

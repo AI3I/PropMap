@@ -42,11 +42,20 @@ Site fields: `name`, `lat`, `lon`, `height_m` (required); `power_w`, `gain_dbi`,
 `model` fields: `freq_mhz`, `climate` (1–7), `n0`, `pol` (0 horizontal, 1 vertical),
 `epsilon`, `sigma`, `mdvar`, `time`, `location`, `situation`, `clutter` (`none`, `open`,
 `suburban`, `forest`, `urban`, `dense`), `noise` (`none`, `quiet`, `rural`, `residential`,
-`city`), `study_type`, `coord_service_dbu`, `coord_interference_dbu`, `coord_height_m`.
+`city`), `study_type`, `coord_service_dbu`, `coord_interference_dbu` (omit or `null` for the
+band's default), `coord_height_m`.
 
-`classes` (station types: `key`, `name`, `power_w`, `gain_dbi`, `height_m`) and `modes`
+`classes` (station types: `key`, `name`, `power_w`, `gain_dbi`, `height_m`, and `indoor: true`
+for building entry loss, optionally with your own `building_db`) and `modes`
 (`key`, `name`, `required_dbm`, `direction`: `two-way` / `up` / `down`) are optional; the
 defaults are handheld / mobile / base and FM / digital voice / APRS / packet.
+
+`"auto_radius": true` ignores `radius_km` and sizes the study to the coverage: a coarse
+look out to 300 / 240 / 160 / 100 km (below 100 MHz / 500 MHz / 1.5 GHz / above), then the
+farthest distance where any station type × mode still works at 1 location in 10, plus 10%,
+rounded up to 5 mi (or 5 km with `"units": "metric"`). The response then carries
+`auto_radius`: `probe_km`, `reach_km`, `beyond` (coverage may go past the probe) and
+`probe_s`.
 
 ## Paths and links
 
@@ -62,10 +71,18 @@ defaults are handheld / mobile / base and FM / digital voice / APRS / packet.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET / PUT | `/api/sites` | list locations / create or update one (`id` to update) |
+| GET / PUT | `/api/sites` | list locations / create or update one (`id` to update). Locations are places: `name`, `group`, `color`, `lat`, `lon`, `notes`, `height_m` (usual antenna height); radio fields are dropped |
 | DELETE | `/api/sites/{id}` | delete a location |
+| GET | `/api/coord-levels?f=146.94` | band default coordination levels and indoor building loss at a frequency |
 | GET / PUT | `/api/radios` | list radio profiles / create or update one |
 | DELETE | `/api/radios/{id}` | delete a radio profile |
 | POST | `/api/radios/templates/restore` | re-add deleted starter templates |
 | GET / PUT | `/api/settings` | saved default study settings |
 | GET | `/api/version` | PropMap version |
+
+## Place search
+
+`GET /api/geocode?q=Kittanning, PA` returns up to six matches:
+`[{"name", "lat", "lon", "kind", "bbox": [south, west, north, east]}]`. Lookups go to
+OpenStreetMap Nominatim (or `PROPMAP_GEOCODER`), are cached, and are spaced at least a second
+apart. A 502 means the geocoder could not be reached.

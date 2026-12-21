@@ -1,3 +1,4 @@
+const mhz4 = (f) => (f == null || f === "" || isNaN(+f) ? "" : (+f).toFixed(4));
 "use strict";
 // Printable report for one study: /static/report.html?id=<study>&mode=<view>&units=imperial|metric
 const P = new URLSearchParams(location.search);
@@ -47,7 +48,7 @@ const CLIMATES = { 1: "Equatorial", 2: "Continental subtropical", 3: "Maritime s
     const c = st.classes.find((k) => k.key === ck), m = st.modes.find((k) => k.key === mk), x = cell(ck, mk);
     viewName = `${c.name} · ${m.name}`;
     for (const s of st.site_details) {
-      for (const [km, color, dash, kind] of [[x.usable_km, "#d98200", "8 6", "usable"], [x.solid_km, "#1b8a3a", null, "solid"]]) {
+      for (const [km, color, dash, kind] of [[x.usable_km, "#ff1493", "10 7", "usable"], [x.solid_km, "#ff1493", null, "reliable"]]) {
         if (km < 0.3) continue;
         L.circle([s.lat, s.lon], { radius: km * 1000, fill: false, color, weight: 2.5, dashArray: dash }).addTo(map);
         L.tooltip({ permanent: true, direction: "center", className: "ring-label" }).setLatLng([s.lat + km / 111.2, s.lon]).setContent(`${kind} ${range(km)}`).addTo(map);
@@ -60,29 +61,30 @@ const CLIMATES = { 1: "Equatorial", 2: "Continental subtropical", 3: "Maritime s
 
   // verdict + matrix
   $("#verdict").innerHTML = st.classes.map((c) => {
-    const voice = st.modes.filter((m) => ["fm", "digital"].includes(m.key)).map((m) => cell(c.key, m.key)).filter(Boolean).sort((a, b) => b.usable_km - a.usable_km)[0];
-    const aprs = cell(c.key, "aprs");
-    const bits = [];
-    if (voice) bits.push(voice.usable_km > 0.3 ? `voice usable to <b>${range(voice.usable_km)}</b>${voice.mode === "fm" ? "" : ` (${esc(st.modes.find((m) => m.key === voice.mode).name)})`}` : "voice not usable");
-    if (aprs) bits.push(aprs.usable_km > 0.3 ? `APRS works to <b>${range(aprs.usable_km)}</b>` : "APRS not reliable");
+    // one phrase per mode in the study (data studies: fastest and slowest rate)
+    const ms = st.modes.length <= 3 ? st.modes
+      : [...st.modes].sort((a, b) => b.required_dbm - a.required_dbm).filter((m, i, arr) => i === 0 || i === arr.length - 1);
+    const bits = ms.map((m) => { const x = cell(c.key, m.key);
+      return !x ? "" : x.solid_km > 0.3 ? `${esc(m.name)} reliable to <b>${range(x.solid_km)}</b>, usable to ${range(x.usable_km)}`
+        : x.usable_km > 0.3 ? `${esc(m.name)} usable to ${range(x.usable_km)} (not reliable)` : `${esc(m.name)} not usable`; }).filter(Boolean);
     return `<div><b>${esc(c.name)}</b> (${esc(c.power_w)} W, ${esc(c.gain_dbi)} dBi, ${fmtLen(c.height_m)}): ${bits.join("; ")}.</div>`;
   }).join("");
   $("#matrix").innerHTML = `<thead><tr><th>Mode</th>${st.classes.map((c) => `<th>${esc(c.name)}</th>`).join("")}</tr></thead><tbody>` +
     st.modes.map((m) => `<tr><td>${esc(m.name)} <span class="small">(${esc(m.required_dbm)} dBm)</span></td>${st.classes.map((c) => {
       const x = cell(c.key, m.key);
-      return `<td>${esc(x.rating)}<br><span class="small">${x.usable_km > 0.3 ? range(x.usable_km) : "—"}</span></td>`;
+      return `<td><b>${x.solid_km > 0.3 ? range(x.solid_km) : "not reliable"}</b><br><span class="small">${x.usable_km > 0.3 ? `usable ${range(x.usable_km)}` : "not usable"}</span></td>`;
     }).join("")}</tr>`).join("") + "</tbody>";
 
   // sites
   $("#sites").innerHTML = `<thead><tr><th>Name</th><th>Location</th><th>Antenna</th><th>Power</th><th>Gain / loss</th><th>Frequency</th></tr></thead><tbody>` +
     st.site_details.map((s) => `<tr><td>${esc(s.name)}</td><td>${(+s.lat).toFixed(5)}, ${(+s.lon).toFixed(5)}<br><span class="small">${maidenhead(+s.lat, +s.lon)}</span></td><td>${fmtLen(s.height_m)} AGL${+s.bw ? `, ${esc(s.az)}° / ${esc(s.bw)}° beam` : ""}</td>
       <td>${esc(s.power_w)} W</td><td>${esc(s.gain_dbi ?? 0)} dBi / ${esc(s.loss_db ?? 0)} dB${s.duplex && !s.rx_site && +s.duplexer_db ? `<br><span class="small">duplexer ${esc(s.duplexer_db)} dB</span>` : ""}</td>
-      <td>${esc(s.freq_mhz || st.model.freq_mhz)} MHz${s.duplex ? `<br><span class="small">input ${esc(s.input_mhz)} MHz${s.rx_site ? `, received at ${esc(s.rx_site.name)} (${fmtLen(s.rx_site.height_m)})` : ""}</span>` : ""}</td></tr>`).join("") + "</tbody>";
+      <td>${mhz4(s.freq_mhz || st.model.freq_mhz)} MHz${s.duplex ? `<br><span class="small">input ${mhz4(s.input_mhz)} MHz${s.rx_site ? `, received at ${esc(s.rx_site.name)} (${fmtLen(s.rx_site.height_m)})` : ""}</span>` : ""}</td></tr>`).join("") + "</tbody>";
 
   // settings
   const m = st.model, e = st.env || {};
   const rows = [
-    ["Frequency", `${m.freq_mhz} MHz`], ["Study radius", fmtDist(st.radius_km, 0)],
+    ["Frequency", `${mhz4(m.freq_mhz)} MHz`], ["Study radius", fmtDist(st.radius_km, 0)],
     ["Climate", CLIMATES[m.climate] || m.climate], ["Polarization", +m.pol ? "Vertical" : "Horizontal"],
     ["Trees & buildings", e.clutter_label || "—"], ["Noise", `${e.noise_label || "—"}${e.noise_db ? ` (+${e.noise_db} dB)` : ""}`],
     ["Reliability", `${m.time}% time, ${m.location}% locations, ${m.situation}% situations`],

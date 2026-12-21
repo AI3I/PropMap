@@ -76,13 +76,19 @@ function bandFor(f) {
   return best;
 }
 
+// Frequencies are always shown to four decimals (146.5200), as hams write them.
+const mhz4 = (f) => (f == null || f === "" || isNaN(+f) ? "" : (+f).toFixed(4));
+// Re-show every MHz input (data-mhz) in that form, whether the user typed it or the code filled it.
+function fmtMHzInputs(root = document) { root.querySelectorAll("input[data-mhz]").forEach((el) => { if (el.value !== "") el.value = mhz4(el.value); }); }
+document.addEventListener("change", (e) => { if (e.target.matches?.("input[data-mhz]") && e.target.value !== "") e.target.value = mhz4(e.target.value); }, true);
+
 // Pair a <select> with a MHz <input>: picking a band fills the input, typing selects the band.
 function bindBandPicker(select, input, { allowBlank = false, blankLabel = "Use network frequency" } = {}) {
   const groups = {};
   BANDS.forEach((b, i) => (groups[b.group] ||= []).push([b, i]));
   select.innerHTML = (allowBlank ? `<option value="blank">${blankLabel}</option>` : "") + `<option value="custom">Custom frequency</option>` +
     Object.entries(groups).map(([g, list]) => `<optgroup label="${g}">${list.map(([b, i]) =>
-      `<option value="${i}" ${b.ok ? "" : "disabled"}>${b.name} — ${b.mhz.toFixed(b.mhz < 100 ? 3 : 4).replace(/0+$/, "").replace(/\.$/, "")} MHz</option>`).join("")}</optgroup>`).join("");
+      `<option value="${i}" ${b.ok ? "" : "disabled"}>${b.name} — ${mhz4(b.mhz)} MHz</option>`).join("")}</optgroup>`).join("");
   const sync = () => {
     const f = parseFloat(input.value);
     if (isNaN(f)) { select.value = allowBlank ? "blank" : "custom"; return; }
@@ -91,7 +97,7 @@ function bindBandPicker(select, input, { allowBlank = false, blankLabel = "Use n
   };
   select.addEventListener("change", () => {
     if (select.value === "blank") input.value = "";
-    else if (select.value !== "custom") input.value = BANDS[+select.value].mhz;
+    else if (select.value !== "custom") input.value = mhz4(BANDS[+select.value].mhz);
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
   input.addEventListener("input", sync);
@@ -100,21 +106,22 @@ function bindBandPicker(select, input, { allowBlank = false, blankLabel = "Use n
 }
 
 // ---------------------------------------------------------------- repeaters
-// Standard US input offsets (output -> input) and typical duplexer insertion loss per path.
+// Default US input offsets (output -> input), following the ARRL band plans; coordinators' regional
+// plans differ, so every repeater profile can pick another offset. and typical duplexer insertion loss per path.
 // Loss figures are typical of band-pass/band-reject cavity duplexers from the usual makers;
 // check the spec sheet (or a return-loss/insertion-loss sweep) of the actual unit.
 const REPEATER_BANDS = [
   { band: "10 m", lo: 29.5, hi: 29.7, offset: () => -0.1, alts: [-0.1], cavity: 1.5,
     note: "−100 kHz. A 29 MHz duplexer is physically huge, so many 10 m repeaters are split-site or use separate TX/RX antennas." },
-  { band: "6 m", lo: 51.0, hi: 54.0, offset: () => -1.0, alts: [-1.0, -0.5], cavity: 1.5,
-    note: "−1 MHz and −500 kHz splits are both common; use your coordinator's. Split sites are common to avoid desense." },
+  { band: "6 m", lo: 51.0, hi: 54.0, offset: (f) => (f < 52 ? -0.5 : -1.0), alts: [-1.0, -0.5], cavity: 1.5,
+    note: "ARRL band plan: −500 kHz for 51 MHz outputs, −1 MHz for 52–53 MHz outputs; some regions differ. Split sites are common to avoid desense." },
   { band: "2 m", lo: 144.5, hi: 148.0, offset: (f) => (f >= 147.0 && f < 147.4 ? 0.6 : -0.6), alts: [-0.6, 0.6, -1.0, 1.0], cavity: 1.3,
-    note: "±600 kHz is standard (− below 147.000 MHz, + for 147.000–147.390); some systems use a 1 MHz split." },
+    note: "±600 kHz is standard (− below 147.000 MHz, + for 147.000–147.390); some regions also use 1 MHz splits. Use your coordinator's pairing." },
   { band: "1.25 m", lo: 222.0, hi: 225.0, offset: () => -1.6, alts: [-1.6], cavity: 1.2, note: "−1.6 MHz." },
   { band: "70 cm", lo: 420.0, hi: 450.0, offset: (f) => (f >= 445 ? -5 : 5), alts: [5, -5], cavity: 1.2,
     note: "±5 MHz: + for 442–445 MHz outputs, − for 447–450 MHz (local band plans vary)." },
-  { band: "33 cm", lo: 902.0, hi: 928.0, offset: () => -25, alts: [-25, -12], cavity: 1.5, note: "−25 MHz (927 → 902); some areas use −12 MHz." },
-  { band: "23 cm", lo: 1240.0, hi: 1300.0, offset: () => -12, alts: [-12, -20], cavity: 1.5, note: "−12 MHz (1282 → 1270); some areas use −20 MHz." },
+  { band: "33 cm", lo: 902.0, hi: 928.0, offset: (f) => (f < 925 ? -12 : -25), alts: [-12, -25], cavity: 1.5, note: "−12 MHz for 918–921 MHz outputs, −25 MHz for 927 MHz outputs (927 → 902); regional plans vary." },
+  { band: "23 cm", lo: 1240.0, hi: 1300.0, offset: () => -12, alts: [-12, 12, -20], cavity: 1.5, note: "12 MHz split; the direction varies by region. Some areas use 20 MHz." },
   { band: "GMRS", lo: 462.55, hi: 462.725, offset: () => 5, alts: [5], cavity: 1.2, note: "+5 MHz (462 → 467 MHz)." },
 ];
 function repeaterPlan(f) {

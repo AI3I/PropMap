@@ -1,6 +1,12 @@
 """PropMap web service: Longley-Rice coverage maps and path profiles."""
 import asyncio
+import json
 import os
+import threading
+import time
+import urllib.parse
+import urllib.request
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 
@@ -20,6 +26,7 @@ async def lifespan(_app):
     seed_radios()
     upgrade_templates()
     upgrade_templates_v3()
+    upgrade_sites_v2()
     yield
 
 
@@ -42,8 +49,8 @@ class Model(BaseModel):
     noise: str = "none"       # environment.NOISE key: none, quiet, rural, residential, city
     study_type: str = "repeater"   # repeater, simplex, aprs, signal: what the study is for
     # Repeater coordination contours (field strength, dBuV/m) for a 0 dBi antenna at coord_height_m
-    coord_service_dbu: float = 39
-    coord_interference_dbu: float = 19
+    coord_service_dbu: Optional[float] = None        # None = the band's default (environment.coord_levels)
+    coord_interference_dbu: Optional[float] = None
     coord_height_m: float = 9.144
 
 
@@ -59,6 +66,8 @@ class CoverageReq(BaseModel):
     model: Model = Field(default_factory=Model)
     rx: Rx = Field(default_factory=Rx)
     radius_km: float = 40
+    auto_radius: bool = False   # size the study to the coverage: probe far out first
+    units: str = "imperial"     # for rounding the automatic radius
     resolution_m: Optional[float] = None
     classes: Optional[list[dict[str, Any]]] = None   # station types; None = handheld / mobile / base
     modes: Optional[list[dict[str, Any]]] = None     # None = FM, digital voice, APRS, packet 1200/9600
@@ -85,12 +94,20 @@ async def api_coverage(req: CoverageReq):
                 _bad(f"site {s.get('name', '?')} is missing {k}")
     async with _compute:
         try:
+            radius, auto = req.radius_km, None
+            if req.auto_radius:
+                radius, auto = await asyncio.to_thread(coverage.estimate_reach, req.sites, req.model.model_dump(),
+                                                       req.rx.model_dump(), req.classes, req.modes, req.units)
             st = await asyncio.to_thread(coverage.run_study, req.sites, req.model.model_dump(),
-                                         req.rx.model_dump(), req.radius_km, req.resolution_m,
+                                         req.rx.model_dump(), radius, req.resolution_m,
                                          classes=req.classes, modes=req.modes)
         except ValueError as e:
             _bad(e)
-    return st.summary()
+    out = st.summary()
+    if auto:
+        out["auto_radius"] = auto
+        out["elapsed_s"] = round(out["elapsed_s"] + auto["probe_s"], 1)
+    return out
 
 
 def _study(sid):
@@ -246,7 +263,7 @@ def sites_put(doc: dict[str, Any]):
     for k in ("name", "lat", "lon"):
         if k not in doc:
             _bad(f"missing {k}")
-    return store.put_item("site", doc)
+    return store.put_item("site", {k: v for k, v in doc.items() if k not in LEGACY_SITE_FIELDS})
 
 
 @app.delete("/api/sites/{item_id}")
@@ -371,6 +388,21 @@ def upgrade_templates_v3():
     store.put_item("meta", {"id": "templates_v3"})
 
 
+# Fields locations carried before the equipment moved to the Study tab (locations are places now).
+LEGACY_SITE_FIELDS = ("power_w", "freq_mhz", "gain_dbi", "loss_db", "radio_id", "enabled", "az", "bw", "fb",
+                      "radius_km", "rx_site_id")
+
+
+def upgrade_sites_v2():
+    """sites_v2: locations keep name, group, colour, position, notes and usual antenna height only."""
+    if store.get_item("meta", "sites_v2"):
+        return
+    for site in store.list_items("site"):
+        if any(k in site for k in LEGACY_SITE_FIELDS):
+            store.put_item("site", {k: v for k, v in site.items() if k not in LEGACY_SITE_FIELDS})
+    store.put_item("meta", {"id": "sites_v2"})
+
+
 @app.post("/api/radios/templates/restore")
 def radios_restore_templates():
     """Bring back any starter template that was deleted (matched by name)."""
@@ -379,9 +411,61 @@ def radios_restore_templates():
     return {"restored": len(added)}
 
 
+@app.get("/api/coord-levels")
+def api_coord_levels(f: float):
+    svc, itf = environment.coord_levels(f)
+    return {"service_dbu": svc, "interference_dbu": itf, "building_loss_db": round(environment.building_loss_db(f), 1)}
+
+
 @app.get("/api/version")
 def api_version():
     return {"version": __version__}
+
+
+# Place search (address, city, ZIP...) through OpenStreetMap's Nominatim. Its usage policy asks
+# for an identifying User-Agent, at most one request a second, and caching: all done here.
+_GEO_URL = os.environ.get("PROPMAP_GEOCODER", "https://nominatim.openstreetmap.org/search")
+_geo_cache: "OrderedDict[str, list]" = OrderedDict()
+_geo_lock = threading.Lock()
+_geo_last = [0.0]
+
+
+@app.get("/api/geocode")
+def api_geocode(q: str):
+    q = " ".join(q.split())[:200]
+    if len(q) < 2:
+        _bad("type a place to search for")
+    key = q.lower()
+    if key in _geo_cache:
+        _geo_cache.move_to_end(key)
+        return _geo_cache[key]
+    url = _GEO_URL + "?" + urllib.parse.urlencode({"q": q, "format": "jsonv2", "limit": 6, "addressdetails": 0})
+    req = urllib.request.Request(url, headers={"User-Agent": f"PropMap/{__version__} (+https://github.com/AI3I/PropMap)",
+                                               "Accept-Language": "en"})
+    with _geo_lock:
+        wait = 1.05 - (time.monotonic() - _geo_last[0])
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                raw = json.load(r)
+        except Exception as e:
+            raise HTTPException(502, f"place search is unavailable right now ({type(e).__name__})")
+        finally:
+            _geo_last[0] = time.monotonic()
+    out = []
+    for h in raw:
+        try:
+            s_, n_, w_, e_ = (float(v) for v in h.get("boundingbox", []))
+            bbox = [s_, w_, n_, e_]
+        except ValueError:
+            bbox = None
+        out.append({"name": h.get("display_name", ""), "lat": float(h["lat"]), "lon": float(h["lon"]),
+                    "kind": h.get("type") or h.get("category") or "", "bbox": bbox})
+    _geo_cache[key] = out
+    while len(_geo_cache) > 500:
+        _geo_cache.popitem(last=False)
+    return out
 
 
 @app.get("/api/settings")

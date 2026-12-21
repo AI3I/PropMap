@@ -1,30 +1,39 @@
 # PropMap user guide
 
-PropMap has a map on the right and four tabs on the left: **Sites** (your locations and
-radios), **Study** (what to calculate), **Display** (results) and **Links** (point-to-point
-checks). Units switch between ft / mi and m / km in the header; imperial is the default.
+PropMap has a map on the right and five tabs on the left: **Sites** (your locations and
+radios), **Study** (the study site and what to calculate), **Results**, **Links**
+(point-to-point checks) and **Settings** (standing settings you rarely change). Units switch between ft / mi and m / km in the header; imperial is the default.
+
+## Finding a place
+
+The search box in the header takes a street address, city, ZIP code, landmark, Maidenhead
+grid square (FN00, FN00ev) or coordinates (`40.905, -79.611`). Press Enter: the map moves
+there and drops a marker whose popup offers **＋ Pin here**. Grid squares and coordinates are
+worked out in the browser; everything else is looked up with OpenStreetMap's Nominatim
+service through the PropMap server (cached, at most one request a second, as its usage
+policy asks). Set `PROPMAP_GEOCODER` to use another Nominatim-compatible server.
 
 ## 1. Locations
 
-A location is a pin on the map: a repeater site, a home station, a tower you're
-considering.
+A location is a place on the map: a tower, a hilltop, a home station. It holds only the place:
+name, group, colour, coordinates (or grid square), notes and its **usual antenna height**
+(where antennas normally go there). The radio and antenna are chosen per study, on the Study
+tab.
 
-- **Add one**: double-click the map, or use **＋ Pin** and click. Drag a pin to move it.
-- **Edit**: double-click the pin or its row, or click the pin and choose **Edit**. Set the
-  name, group, colour, antenna height, radio and notes. You can also type a Maidenhead
-  grid square (4, 6 or 8 characters) to place the pin in the middle of that square.
-- **Transmit**: ticked locations transmit in coverage studies (shown as dots); unticked
-  ones are plain pins. Tick a group heading to tick the whole group.
-- **Directional antennas**: give the location an azimuth; the beamwidth and front/back
-  ratio come from its radio (or the location's own fields).
-- **Radius override**: limits how far that one site is calculated.
+- **Add one**: double-click the map, use **＋ Pin** and click, or find it with the search box.
+  Drag a pin to move it.
+- **Edit**: double-click the pin or its row, or click the pin and choose **Edit location**.
+  You can type a Maidenhead grid square (4, 6 or 8 characters) to move the pin there.
+- **Study site**: click a location's row to make it the study site. It is drawn as a pulsing
+  dot with its name; the other locations are small pins, which you can hide with the
+  **Other locations** layer (map layers button, top right).
 
 The list is sorted by group, then by name.
 
 ## 2. Radios
 
 A radio profile is a reusable transmitter: power, frequency, antenna and feedline loss.
-Locations either use a profile or have their own custom values.
+A study uses one, or details entered on the Study tab.
 
 - **My radios** are yours. **Templates** are starting points (handhelds, mobiles, repeaters
   for every band from 10 m to 23 cm, AREDN nodes, Wi-Fi). Opening a template and saving it
@@ -40,58 +49,97 @@ Locations either use a profile or have their own custom values.
   - **Duplexer**: cavity, compact or none, with a typical insertion loss filled in for the
     band. Use your duplexer's spec sheet figure if you have it. The loss applies to both
     transmit and receive.
-  - On a location using a repeater profile, **Repeater receive site** can be *Same site*
-    or another location (**split site**): talk-in is then calculated to that location's
-    antenna, height and feedline, with no duplexer loss.
+  - Studying a repeater profile, the Study tab's **Repeater receive site** can be *Same site*
+    or another location (**split site**): talk-in is then calculated to that location at its
+    usual antenna height, with no duplexer loss.
 
 ## 3. Running a study
 
-On the **Study** tab, choose a **Study type** first. It decides which settings appear and
-what the results mean:
+A study answers one question about one site:
+
+1. **Transmitter**: the location (pick it at the top of the Study tab, click its row in
+   Sites, or click its pin and choose **Run coverage from here**), then the **station**:
+   - **Radio profile**: a template (handhelds, mobiles, repeaters for every band, AREDN, Wi-Fi)
+     or one of your radios. Picking one sets the study frequency to the radio's.
+   - **Enter details**: TX power, antenna gain and feedline loss.
+
+   **Antenna height** starts at the location's usual height; type another to try it. Azimuth
+   appears for directional antennas, **Repeater receive site** for repeater profiles.
+2. **Study type**: decides what the results mean (table below).
+3. **Band, radius, environment**, then **▶ Run coverage**.
+
+Each run replaces the previous one on the map and zooms to it.
+
+**Several sites in one study** is for systems that work together: a linked repeater system,
+simulcast, or a mesh. Use **Add another site to this study** (or Ctrl-click rows, or
+**Add to this study** in a pin's popup). Results then show the combined footprint, which site is
+strongest where, and how many sites reach each spot. For comparing two separate candidate
+sites, run them one at a time and use **Compare** on the Results tab instead.
 
 | Study type | Users rated | Extras |
 |---|---|---|
-| Repeater | handheld, mobile, base | coordination contours |
-| Simplex / base station | handheld, mobile, base | |
-| APRS / packet node | handheld, mobile, base on APRS and packet only | switches to 144.390 MHz |
-| Data link / mesh | dish, panel, omni, Wi-Fi device on MCS data rates | switches to 2437 MHz |
 | Signal strength only | none | just the signal map |
+| Simplex / base station | handheld, mobile, base | |
+| Repeater | handheld, mobile, base | coordination contours |
+| Packet / APRS | handheld, mobile, base on APRS and packet 1200 / 9600 | digipeaters, igates, BBSes, nodes; keeps your frequency (144.390 if it was off the packet bands) |
+| Data link / mesh | dish, panel, omni, Wi-Fi device on MCS data rates | switches to 2437 MHz |
 
 Then:
 
-- **Band / frequency**: choosing a band fills in its simplex calling frequency. A site with
-  its own radio uses that radio's frequency.
-- **Radius**: the 25 / 50 / 75 / 100 mi buttons are quick picks. Wide-area systems need a
-  larger radius; if coverage reaches the edge, the Display tab offers to re-run wider.
-- **Resolution**: *Auto* picks the cell size from the radius.
-- **Users (station types)**: power, gain (net of feedline loss) and antenna height for each
-  kind of station that will use the system.
-- **Modes**: the signal each mode needs (dBm) and which way it must work: *both ways*,
-  *you → site* (the site must hear you) or *site → you*.
-- **Repeater coordination** (repeater studies): service and interference contour levels in
-  dBµV/m and the receive height they're measured at.
+- **Band / frequency**: choosing a band fills in its simplex calling frequency; picking a radio
+  profile sets its frequency. Either can be overtyped.
+- **Radius**: **Auto** (the default) takes a quick, coarse look far out (up to about 185 mi
+  below 100 MHz, 150 mi on 2 m and 70 cm, 100 mi on 33/23 cm, 60 mi on microwave), finds
+  where coverage thins to 1 location in 10 for any station type and mode, and sizes the study
+  to that plus 10%; the slider then shows the radius it used. Drag the slider (5 mi steps, ticks
+  at 25 / 50 / 75 / 100 / 150 mi) to set a fixed radius instead; if coverage then reaches the
+  edge, the Results tab offers to re-run with Auto.
+- **Resolution**: **Auto** (the default) picks the cell size from the radius; the slider fixes it
+  at 100 ft, 200 ft, 500 ft, 1000 ft or ¼ mi. Finer is slower, and very fine cells over a large
+  radius are coarsened to stay within the server's cell limit (300,000 on a Raspberry Pi).
 - **Environment**: trees and buildings (*bare earth* to *dense urban*) and local radio noise
   (*receiver noise only* to *city*). The note underneath shows what they cost at your
   frequency and heights.
+
+Frequencies are shown to four decimals (146.5200 MHz).
+
+The **Settings** tab holds what stays the same from study to study:
+
+- **Users (station types)**: power, gain (net of feedline loss) and antenna height for each
+  kind of station that will use the system. **Handheld indoors** is a handheld inside a
+  building: it adds a building entry loss of about 14 dB (ITU-R P.2109, typical older
+  building) to the trees-and-buildings loss outside.
+- **Modes**: the signal each mode needs (dBm) and which way it must work: *both ways*,
+  *you → site* (the site must hear you) or *site → you*.
+- **Repeater coordination contours** (repeater studies): service and interference levels in
+  dBµV/m and the receive height (30 ft). Left blank they follow the band: 2 m 37 / 19,
+  1.25 m 38 / 20, 70 cm 39 / 21, 33 cm 40 / 22 (FCC land-mobile values), and 10 m 34 / 16,
+  6 m 35 / 17, 23 cm 41 / 23 from the same trend. The service contour is the level reached
+  50% of the time, the interference contour 10% of the time.
 - **Signal map receiver**: the receiver used for the plain signal-strength map.
 - **Propagation model**: climate, ground, refractivity and the reliability percentages.
   The defaults suit most of North America.
 
-Run it with **▶ Run coverage** (header or Study tab), or **Run coverage** in a location's
-popup for that site alone. After a study, the Study tab says when settings have changed
-since; **Re-run coverage** runs the same sites again.
+After a study, changing any setting outlines **▶ Run coverage** in the header (and the
+Study tab says so); run it again to update.
 
 The first study in a new area downloads terrain, so it's slower; later ones use the cache.
 
-## 4. Reading the results (Display tab)
+## 4. Reading the results (Results tab)
 
-- **Summary**: one line per station type, for example *Mobile: voice usable to 23 mi; APRS
-  works to 19 mi*.
-- **Rating grid**: each station type × mode, rated by the share of the study area that
-  works (Excellent 80%+, Good 60%+, Fair 35%+, Limited 10%+, Very limited) with its usable
-  range. Click a cell to map it.
-- **Range rings** (toggle in the layer menu or under the summary): **solid** is where 80%
-  or more of locations at that distance work; **usable** is 50% or more. "25 mi+" means
+Each study type rates the modes that fit it: FM and digital voice for repeaters and simplex;
+APRS 1200, packet 1200 and packet 9600 for packet; the data-rate tiers for data links. The
+range rings show every mode at once, one colour each (solid line = reliable range, dashed =
+usable); the coloured chips next to **Rings for** turn each mode's rings on or off.
+
+- **Summary**: one line per station type, for example *Mobile: FM voice reliable to 28 mi,
+  usable to 42 mi*.
+- **Range grid**: each station type × mode. The bold figure is the **reliable** range (out to
+  there, at least 8 in 10 places at that distance work); below it the **usable** range (half
+  still do, so coverage between the two is spotty). Green = reliable coverage, amber = only
+  usable, red = neither. Click a cell to map it.
+- **Range rings** (toggle in the layer menu or under the summary): a solid line at the
+  reliable range, dashed at the usable range. "25 mi+" means
   coverage reaches the edge of the study.
 - **Coverage by distance**: the share of locations that work in each distance band for each
   mode, for the selected station type.
@@ -115,7 +163,7 @@ The first study in a new area downloads terrain, so it's slower; later ones use 
 - **Links tab**:
   - **Two locations (point to point)**: pick A and B; you get received signal and margin both
     ways, distance, path clearance and a verdict, with a button for the path profile.
-  - **Ticked / all / a group**: every pair at once, as a grid coloured by fade margin.
+  - **Study sites / all / a group**: every pair at once, as a grid coloured by fade margin.
     Click a cell for its path profile.
 
   The **Mode** sets the signal needed (FM voice, MCS7…).
@@ -128,16 +176,17 @@ The first study in a new area downloads terrain, so it's slower; later ones use 
 - **Locations CSV** (export / import). One row per location; only `name`, `lat` and `lon`
   (or `grid`) are required. A row whose name matches an existing location updates it.
 
-      name,group,lat,lon,height_ft,transmit,radio,power_w,freq_mhz,gain_dbi,loss_db,azimuth,beamwidth,front_back_db,radius_mi,color,notes,grid
-      Hilltop repeater,Repeaters,40.98600,-79.61200,100,yes,,50,146.94,6,2,,,,,#e6194b,,FN00ex
+      name,group,lat,lon,height_ft,color,notes,grid
+      Hilltop,Towers,40.98600,-79.61200,100,#e6194b,,FN00ex
 
-  Use `height_m` / `radius_km` for metric. `radio` may name a radio profile. Common
-  alternative headers (`Latitude`, `Power (W)`, `Frequency`, `Locator`…) are recognised.
+  `height_ft` / `height_m` is the usual antenna height. Common alternative headers
+  (`Latitude`, `Locator`…) are recognised; radio columns (power, frequency…) are ignored,
+  since the equipment is chosen per study.
 - **Radio Mobile unit lists** (the semicolon-separated `*_unit_list.csv` export: name;
   latitude; longitude; antenna height in metres; …) import directly with the same button.
 - **Backup (JSON)** saves your locations, your radios and the study settings; importing it
   restores them.
-- **Save as defaults** (Study tab) stores the current study settings as the starting point.
+- **Save as defaults** (Settings) stores the current settings as the starting point.
 
 ## 7. Tips
 

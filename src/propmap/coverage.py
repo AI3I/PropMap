@@ -1,5 +1,6 @@
 """Coverage studies, rendering and path profiles."""
 import io
+import copy
 import math
 import os
 import time
@@ -57,6 +58,13 @@ def ramp_color(t):
     return RAMP[-1][1]
 
 
+def coord_levels(model):
+    """Service and interference contour levels (dBuV/m): the study's, or the band's defaults."""
+    svc, itf = env.coord_levels(float(model["freq_mhz"]))
+    s, i = model.get("coord_service_dbu"), model.get("coord_interference_dbu")
+    return (svc if s is None else float(s)), (itf if i is None else float(i))
+
+
 def site_itm(site, model):
     m = dict(model)
     if site.get("freq_mhz"):
@@ -96,8 +104,10 @@ def site_eirp(site):
 
 class Study:
     def __init__(self, sites, model, rx, lat_rows, lon_cols, bounds, signal, elapsed, dem_zoom, res_m,
-                 radius_km=None, classes=None, class_grids=None, dist_km=None, modes=None, env_info=None, coord=None):
-        self.coord = coord
+                 radius_km=None, classes=None, class_grids=None, dist_km=None, modes=None, env_info=None, coord=None,
+                 coord10=None):
+        self.coord = coord        # field strength exceeded 50% of the time (service contour), dBuV/m
+        self.coord10 = coord10    # exceeded 10% of the time (interference contour)
         self.id = uuid.uuid4().hex[:12]
         self.sites, self.model, self.rx = sites, model, rx
         self.lat_rows, self.lon_cols, self.bounds = lat_rows, lon_cols, bounds
@@ -136,7 +146,9 @@ class Study:
         d = self.dist_km[in_area]
         cov = covered[in_area]
         rmax = float(self.radius_km or (d.max() if d.size else 0))
-        bw = max(rmax / 30, 0.25)
+        # Distance rings about 1/100 of the radius wide (1 mi in a 100 mi study). Rings next to the
+        # site hold only a few cells, so they don't count until they have enough to mean anything.
+        bw = max(rmax / 100, 0.25, self.res_m / 1000)
         nb = max(1, int(math.ceil(rmax / bw)))
         idx = np.clip((d / bw).astype(int), 0, nb - 1)
         tot = np.bincount(idx, minlength=nb)
@@ -145,7 +157,7 @@ class Study:
 
         def reach(level):
             for k in range(nb):
-                if tot[k] and frac[k] < level:
+                if tot[k] >= 12 and frac[k] < level:
                     return round(k * bw, 2)
             return round(rmax, 2)
 
@@ -204,12 +216,15 @@ class Study:
         cell_km2 = (self.res_m / 1000) ** 2
         f = float(self.sites[0].get("freq_mhz") or self.model["freq_mhz"]) if self.sites else float(self.model["freq_mhz"])
         out = {"height_m": float(self.model.get("coord_height_m") or 9.144), "contours": []}
+        levels = dict(zip(("service", "interference"), coord_levels(self.model)))
         for key, label in (("service", "Service"), ("interference", "Interference")):
-            dbu = float(self.model.get(f"coord_{key}_dbu", 39 if key == "service" else 19))
-            m = self.coord >= dbu
+            dbu = levels[key]
+            grid = self.coord if key == "service" or self.coord10 is None else self.coord10
+            m = grid >= dbu
             d = self.dist_km[m]
             out["contours"].append({"key": key, "label": label, "dbu": dbu,
                                     "dbm_0dbi": round(dbu - 20 * math.log10(f) - 77.2, 1),
+                                    "time_pct": 50 if key == "service" or self.coord10 is None else 10,
                                     "area_km2": round(int(np.count_nonzero(m)) * cell_km2, 1),
                                     "typical_km": round(float(np.percentile(d, 50)), 1) if d.size else 0.0,
                                     "far_km": round(float(np.percentile(d, 98)), 1) if d.size else 0.0,
@@ -265,11 +280,11 @@ class Study:
         if mode == "coord":
             if self.coord is None:
                 raise KeyError(mode)
-            svc = float(self.model.get("coord_service_dbu", 39))
-            itf = float(self.model.get("coord_interference_dbu", 19))
-            for lo_, hi_, col, lab, sub in ((svc, np.inf, (46, 139, 87), f"≥ {svc:g} dBµV/m", "service contour"),
-                                            (itf, svc, (240, 170, 40), f"{itf:g} … {svc:g} dBµV/m", "interference contour")):
-                m = (self.coord >= lo_) & (self.coord < hi_)
+            svc, itf = coord_levels(self.model)
+            g10 = self.coord if self.coord10 is None else self.coord10
+            inside = self.coord >= svc
+            for m, col, lab, sub in ((inside, (46, 139, 87), f"≥ {svc:g} dBµV/m, 50% of the time", "service contour"),
+                                     ((g10 >= itf) & ~inside, (240, 170, 40), f"≥ {itf:g} dBµV/m, 10% of the time", "interference contour")):
                 rgba[m, :3] = col
                 rgba[m, 3] = 255
                 legend.append({"label": lab, "sub": sub, "color": "#%02x%02x%02x" % col})
@@ -384,7 +399,7 @@ DEFAULT_MODES = [
 MAX_CELLS = int(os.environ.get("PROPMAP_MAX_CELLS", "1500000"))
 
 
-def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=None, classes=None, modes=None):
+def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=None, classes=None, modes=None, keep=True):
     if not sites:
         raise ValueError("no sites enabled")
     for s in sites:
@@ -455,6 +470,9 @@ def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=None, cl
     class_grids = {}
     for c in classes:
         c["clutter_db"] = round(env.clutter_loss_db(f_net, c["height_m"], clutter), 1)
+        if c.get("indoor"):      # building entry loss, on top of the clutter outside
+            c["building_db"] = round(float(c["building_db"]) if c.get("building_db") is not None else env.building_loss_db(f_net), 1)
+            c["clutter_db"] = round(c["clutter_db"] + c["building_db"], 1)
         g = gain[eh(c["height_m"])] - c["clutter_db"]
         g_in = gain_in[eh(c["height_m"])] - c["clutter_db"]
         net = float(c.get("gain_dbi") or 0) - float(c.get("loss_db") or 0)
@@ -464,12 +482,16 @@ def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=None, cl
         class_grids[c["key"]] = {"two": best(np.minimum(talk_out, talk_in)), "up": best(talk_in), "down": best(talk_out)}
 
     # Coordination: field strength (dBuV/m) for a 0 dBi antenna at coord_h, terrain only (no receive clutter).
-    coord = None
+    coord = coord10 = None
     if want_coord:
         f_out = np.array([float(s.get("freq_mhz") or f_net) for s in sites], dtype=np.float32)[:, None, None]
         with np.errstate(invalid="ignore"):
             dbu = gain[round(coord_h, 2)] + eirp + 20 * np.log10(f_out) + 77.2
             coord = np.where(np.isnan(dbu), -np.inf, dbu).max(axis=0).astype(np.float32)
+            # interference contour: the level exceeded 10% of the time, F(50,10)
+            g10 = _gain_layers(mos, sites, dict(model, time=10.0), round(coord_h, 2), clutter, lat_rows, lon_cols, radius_km, step_m)
+            dbu10 = g10 + eirp + 20 * np.log10(f_out) + 77.2
+            coord10 = np.where(np.isnan(dbu10), -np.inf, dbu10).max(axis=0).astype(np.float32)
 
     # Distance to the nearest site, for "solid / usable out to X" ranges.
     la = np.radians(lat_rows)[:, None]
@@ -484,11 +506,50 @@ def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=None, cl
     st = Study(sites, model, rx, lat_rows, lon_cols, [[s_lat, w_lon], [n_lat, e_lon]],
                signal, time.time() - t0, zoom, res_m, radius_km=float(radius_km), classes=classes,
                class_grids=class_grids, dist_km=dist, modes=modes,
-               env_info=env_info(model, rx_clutter), coord=coord)
+               env_info=env_info(model, rx_clutter), coord=coord, coord10=coord10)
+    if not keep:
+        return st
     _studies[st.id] = st
     while len(_studies) > MAX_STUDIES:
         _studies.popitem(last=False)
     return st
+
+
+def probe_limit_km(f_mhz):
+    """How far the reach probe looks: farther on the low bands, where tropospheric paths run long."""
+    return 300.0 if f_mhz < 100 else 240.0 if f_mhz < 500 else 160.0 if f_mhz < 1500 else 100.0
+
+
+def estimate_reach(sites, model, rx, classes=None, modes=None, units="imperial"):
+    """Find how big a study needs to be: a coarse study far out, then the farthest distance (over
+    every station type and mode) where coverage thins out to 1 location in 10, plus a margin.
+    Returns (radius_km, info)."""
+    f = max(float(s.get("freq_mhz") or model["freq_mhz"]) for s in sites)
+    limit = probe_limit_km(f)
+    st = run_study(copy.deepcopy(sites), dict(model, study_type="simplex"), rx, limit, max_cells=30000,   # no contours needed
+                   classes=copy.deepcopy(classes), modes=copy.deepcopy(modes), keep=False)
+    def fringe(g, thr):
+        # Out to where only 1 location in 10 still works: the ragged edge of coverage, without
+        # chasing an isolated hilltop that happens to hear it from far away.
+        in_area = np.isfinite(g)
+        d, cov = st.dist_km[in_area], (g >= thr)[in_area]
+        bw = limit / 40
+        idx = np.clip((d / bw).astype(int), 0, 39)
+        tot, hit = np.bincount(idx, minlength=40), np.bincount(idx, weights=cov, minlength=40)
+        for k in range(40):
+            if tot[k] and hit[k] / tot[k] < 0.1:
+                return k * bw
+        return limit
+
+    if st.classes and st.modes:
+        reach = max(fringe(st._grid(c, m), st.req(m)) for c in st.classes for m in st.modes)
+    else:
+        reach = fringe(st.best, float(rx["threshold_dbm"]) + st.noise_db)
+    unit = 1.609344 if units == "imperial" else 1.0
+    radius = min(limit, max(8.0, reach * 1.1))
+    radius = min(limit, math.ceil(radius / (5 * unit)) * 5 * unit)     # round up to 5 mi / 5 km
+    return radius, {"probe_km": limit, "reach_km": round(reach, 1), "beyond": reach >= limit * 0.97,
+                    "probe_s": round(st.elapsed, 1)}
 
 
 def _gain_layers(mos, sites, model, rx_itm_h, clutter, lat_rows, lon_cols, radius_km, step_m):

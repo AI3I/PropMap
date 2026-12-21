@@ -4,24 +4,26 @@ Self-hosted RF propagation mapping: Longley-Rice coverage maps, repeater and net
 planning, and point-to-point path profiles in your browser, in the spirit of VE2DBE's
 Radio Mobile Online.
 
-Pin your sites, give them a radio, and run a study. PropMap answers the practical
+Pin your sites, pick a radio for the study, and run it. PropMap answers the practical
 questions: *will a handheld work this repeater from here, how far does a mobile get, does
 APRS make it back, what does the coordination contour look like, will this AREDN link
 hold at full rate?*
 
 ## Features
 
-- **Study types**: repeater, simplex / base station, APRS / packet node, data link / mesh
+- **Study types**: signal strength, simplex / base station, repeater, packet / APRS (digipeaters, igates, BBSes, nodes), data link / mesh
   (AREDN, microwave, Wi-Fi) or plain signal strength. Each shows only the settings it needs.
-- **Plain-language results**: every station type (handheld / mobile / base, or dish / panel
+- **Plain-language results**: every station type (handheld, handheld indoors, mobile, base, or dish / panel
   / omni / Wi-Fi device) is rated for every mode (FM, digital voice, APRS, packet 1200 /
-  9600, or MCS data rates), with solid and usable range rings on the map and a
+  9600, or MCS data rates), with reliable and usable range rings on the map and a
   coverage-by-distance table (25 / 50 / 75 / 100 mi).
 - **Repeaters**: input/output with each band's standard offsets (10 m, 6 m, 2 m, 1.25 m,
   70 cm, 33 cm, 23 cm, GMRS), duplexer insertion loss, and split-site receivers.
   Talk-out and talk-in are computed separately.
-- **Coordination contours**: service and interference contours (39 / 19 dBµV/m by default)
-  with area and distance.
+- **Coordination contours**: service (F(50,50)) and interference (F(50,10)) contours, with
+  per-band defaults from FCC land-mobile practice (2 m 37 / 19, 70 cm 39 / 21 dBµV/m),
+  area and distance.
+- **Indoor coverage**: a handheld-indoors station type with ITU-R P.2109 building loss.
 - **Networks**: several sites at once; strongest site, site count and overlap maps.
 - **Path profiles**: terrain with earth curvature, line of sight, Fresnel zone, ITM and
   free-space loss and a link budget in both directions.
@@ -29,8 +31,10 @@ hold at full rate?*
 - **Best spot finder**: ranks hilltops in an area you draw by how much they'd cover.
 - **Compare** two studies (coverage gained and lost), **printable report**, **KMZ** export.
 - **Environment**: trees and buildings (ITU-R P.2108) and local noise (ITU-R P.372).
-- **Locations and radios**: grouped pins, radio profiles with antenna presets, starter
+- **Locations and radios**: locations are places (grouped pins, usual antenna height); the
+  radio is chosen per study from radio profiles with antenna presets, starter
   templates, Maidenhead grid squares, CSV and Radio Mobile unit-list import, JSON backup.
+- **Place search**: address, city, ZIP, grid square or coordinates.
 - Imperial or metric display; band presets for amateur bands from 160 m to 1.2 cm, CB,
   FRS, GMRS, MURS, marine, NOAA weather, airband and AREDN / Wi-Fi.
 
