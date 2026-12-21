@@ -12,8 +12,9 @@
   <div class="brand"><span class="logo">◉</span> PropMap <small>Longley-Rice / ITM coverage & path profiles</small></div>
   <div class="tools">
     <div class="seg" id="units" title="Units"><button data-u="imperial">ft / mi</button><button data-u="metric">m / km</button></div>
-    <button id="btn-add" title="Click the map to pin a location">＋ Pin</button>
+    <button id="btn-add" title="Click the map to pin a location — or double-click the map any time">＋ Pin</button>
     <button id="btn-profile" title="Click two points (or sites) for a path profile">⟋ Path profile</button>
+    <button id="btn-spot" title="Draw an area; PropMap ranks the hilltops in it by coverage">⌖ Best spot</button>
     <button id="btn-run" class="primary">▶ Run coverage</button>
   </div>
 </header>
@@ -24,13 +25,14 @@
       <button data-tab="sites" class="on">Sites</button>
       <button data-tab="study">Study</button>
       <button data-tab="display">Display</button>
+      <button data-tab="links">Links</button>
     </nav>
 
     <section id="tab-sites" class="tab on">
-      <h3>Locations</h3>
+      <h3>My locations</h3>
       <div id="site-list"></div>
-      <p class="hint">Ticked locations transmit in coverage studies (dots); the rest are pins. Drag to move, click for edit / profile, double-click a row to edit.</p>
-      <h3 class="row">Radio profiles <span class="flex"></span><button id="btn-add-radio" class="small">＋ Radio</button></h3>
+      <p class="hint">Double-click the map to drop a pin. Ticked locations transmit in coverage studies (dots); the rest are pins. Drag to move; click a marker for options, double-click it (or its row) to edit.</p>
+      <h3 class="row">My radios <span class="flex"></span><button id="btn-add-radio" class="small">＋ Radio</button></h3>
       <div id="radio-list"></div>
       <h3>Import / export</h3>
       <div class="row gap wrap">
@@ -44,15 +46,66 @@
     <section id="tab-study" class="tab">
       <h3>Network</h3>
       <div class="grid2">
+        <label class="span2">Study type<select id="s-type">
+          <option value="repeater">Repeater: users working it, plus coordination contours</option>
+          <option value="simplex">Simplex / base station: users working it directly</option>
+          <option value="aprs">APRS / packet node: digipeater or igate</option>
+          <option value="data">Data link / mesh: AREDN, microwave, Wi-Fi</option>
+          <option value="signal">Signal strength only</option>
+        </select></label>
         <label>Band<select id="m-band"></select></label>
         <label>Frequency (MHz)<input id="m-freq" type="number" step="any" value="146.52"></label>
-        <label>Radius (<span class="u-dist"></span>)<input id="s-radius" data-u="dist" type="number" step="any"></label>
+        <label>Radius (<span class="u-dist"></span>)<input id="s-radius" data-u="dist" type="number" step="any">
+          <span class="seg mini" id="s-radius-picks"></span></label>
         <label>Resolution
           <select id="s-res"><option value="">Auto</option><option value="30.48"></option><option value="60.96"></option><option value="152.4"></option><option value="304.8"></option><option value="402.336"></option></select>
         </label>
         <label>Polarization<select id="m-pol"><option value="1">Vertical</option><option value="0">Horizontal</option></select></label>
       </div>
-      <h3>Receiver (mobile / portable)</h3>
+      <p class="hint" id="band-tip"></p>
+<div data-for="repeater simplex aprs data">
+      <h3>Users: station types</h3>
+      <table class="stations">
+        <thead><tr><th></th><th>Power (W)</th><th>Gain (dBi)</th><th>Height (<span class="u-len"></span>)</th></tr></thead>
+        <tbody id="stations-body">
+        </tbody>
+      </table>
+      <p class="hint">Gain is net of feedline loss.</p>
+      <h3>Modes</h3>
+      <table class="modes">
+        <thead><tr><th>Mode</th><th title="Signal the receiver needs for reliable use (typical radio)">Needs (dBm)</th><th>Must work</th></tr></thead>
+        <tbody id="modes-body"></tbody>
+      </table>
+      <p class="hint" id="data-hint" data-for="data">Data rates are typical receive sensitivities for AREDN-class radios on a 10 MHz channel; check your radio's datasheet. Client antennas are assumed aimed at the node. For backbone links between nodes, use the Links tab and the path profile (Fresnel clearance).</p>
+      <p class="hint">"Needs" is the signal a typical radio needs for that mode to work reliably; more negative = more sensitive. After a study, the Display tab rates every mode for each station type.</p>
+</div>
+<div data-for="repeater">
+      <h3>Repeater coordination</h3>
+      <div class="grid2">
+        <label>Service (dBµV/m)<input id="c-svc" type="number" step="any" value="39"></label>
+        <label>Interference (dBµV/m)<input id="c-int" type="number" step="any" value="19"></label>
+        <label>Receive height (<span class="u-len"></span>)<input id="c-h" data-u="len" type="number" step="any"></label>
+        <span></span>
+      </div>
+      <p class="hint" id="c-hint"></p>
+</div>
+      <h3>Environment</h3>
+      <div class="grid2">
+        <label>Trees &amp; buildings
+          <select id="m-clutter">
+            <option value="none">Bare earth (none)</option><option value="open">Open / rural</option>
+            <option value="suburban">Suburban</option><option value="forest">Wooded / forest</option>
+            <option value="urban">Urban</option><option value="dense">Dense urban</option>
+          </select></label>
+        <label>Noise
+          <select id="m-noise">
+            <option value="none">Receiver only</option><option value="quiet">Quiet rural</option>
+            <option value="rural">Rural</option><option value="residential">Residential / suburban</option>
+            <option value="city">City / business</option>
+          </select></label>
+      </div>
+      <p class="hint" id="env-hint"></p>
+      <h3>Signal map receiver</h3>
       <div class="grid2">
         <label>Antenna height (<span class="u-len"></span> AGL)<input id="r-height" data-u="len" type="number" step="any"></label>
         <label>Antenna gain (dBi)<input id="r-gain" type="number" step="any" value="0"></label>
@@ -85,21 +138,58 @@
         <label>Location %<input id="m-loc" type="number" step="any" value="50"></label>
         <label>Situation %<input id="m-sit" type="number" step="any" value="50"></label>
       </div>
-      <div class="row gap"><button id="btn-save-settings" class="small">Save as defaults</button></div>
+      <div class="row gap"><button id="btn-save-settings" class="small">Save as defaults</button>
+        <button id="btn-run2" class="small primary">▶ Run coverage</button><span class="meta" id="stale-note"></span></div>
+    </section>
+
+    <section id="tab-links" class="tab">
+      <h3>Link planner</h3>
+      <p class="hint" style="margin:0 0 10px">Checks every location against every other one: path loss and fade margin both ways, using each location's radio and the Study tab's model and environment.</p>
+      <div class="grid2">
+        <label class="span2">Locations
+          <select id="lk-set"></select></label>
+        <label id="lk-a-l">From (A)<select id="lk-a"></select></label>
+        <label id="lk-b-l">To (B)<select id="lk-b"></select></label>
+        <label class="span2">Mode
+          <select id="lk-mode"></select></label>
+      </div>
+      <div class="row gap"><button id="btn-links" class="primary small">Check links</button></div>
+      <div id="lk-pair"></div>
+      <p class="hint" id="lk-hint">Results open below the map. Click a link for its path profile.</p>
     </section>
 
     <section id="tab-display" class="tab">
       <div class="grid2">
         <label>Show
-          <select id="d-mode"><option value="signal">Signal level</option><option value="best">Best server</option><option value="overlap">Overlap (sites above threshold)</option></select></label>
+          <select id="d-mode"><option value="signal">Signal level</option><option value="coord">Coordination contours (service / interference)</option><option value="best">Strongest site (which one you'd hear best)</option><option value="overlap">How many sites reach each spot</option>
+            <optgroup label="Station type × mode" id="d-mode-cm"></optgroup></select></label>
         <label>Opacity<input id="d-opacity" type="range" min="0.1" max="1" step="0.05" value="0.65"></label>
         <label>Floor (dBm)<input id="d-min" type="number" step="any" placeholder="threshold"></label>
         <label>Top (dBm)<input id="d-max" type="number" step="any" placeholder="floor + 50"></label>
         <label>Band (dB)<input id="d-step" type="number" step="any" value="6"></label>
       </div>
+      <div id="verdict"></div>
+      <div class="row gap rings">
+        <label class="check"><input type="checkbox" id="ring-solid" checked> <i class="swatch solid"></i>Solid ring</label>
+        <label class="check"><input type="checkbox" id="ring-usable" checked> <i class="swatch usable"></i>Usable ring</label>
+        <span class="meta" id="ring-caption"></span>
+      </div>
+      <div id="edge-note"></div>
+      <div id="matrix"></div>
+      <div id="by-dist"></div>
+      <div id="coord-sum"></div>
+      <div id="cell-detail"></div>
+      <p class="hint" id="mode-hint"></p>
       <div id="legend"></div>
       <div id="summary"></div>
-      <div class="row gap"><button id="btn-kmz" class="small" disabled>Download KMZ</button></div>
+      <h3>Compare</h3>
+      <label>Compare this study with
+        <select id="cmp-with"><option value="">— nothing —</option></select></label>
+      <p class="hint" id="cmp-hint">Run another study (e.g. a different antenna height or band), then pick the earlier one here to see coverage gained and lost.</p>
+      <div class="row gap wrap">
+        <button id="btn-kmz" class="small" disabled>Download KMZ</button>
+        <button id="btn-report" class="small" disabled>Printable report</button>
+      </div>
     </section>
   </aside>
 
@@ -119,7 +209,8 @@
       <label>Colour<input name="color" type="color" value="#e6194b"></label>
       <label>Latitude<input name="lat" type="number" step="any" required></label>
       <label>Longitude<input name="lon" type="number" step="any" required></label>
-      <label class="span2">Ground elevation<output id="ed-ground">—</output></label>
+      <label>Grid square<input id="ed-grid" placeholder="e.g. FN00ex" maxlength="8" autocomplete="off" title="Maidenhead locator. Type one to move the pin to the centre of that square."></label>
+      <label>Ground elevation<output id="ed-ground">—</output></label>
       <label class="span2">Notes<input name="notes"></label>
     </div>
     <h3>Station</h3>
@@ -134,6 +225,8 @@
         <label>Feedline loss (dB)<input name="loss_db" type="number" step="any"></label>
       </div>
       <p class="hint span2" id="ed-radio-info"></p>
+      <label class="span2" id="ed-rx-l">Repeater receive site<select name="rx_site_id"></select></label>
+      <p class="hint span2" id="ed-rx-note" hidden></p>
       <label>Antenna height (<span class="u-len"></span> AGL)<input name="height_m" data-u="len" type="number" step="any" required></label>
       <label>Radius override (<span class="u-dist"></span>)<input name="radius_km" data-u="dist" type="number" step="any" placeholder="study"></label>
       <label>Azimuth (°)<input name="az" type="number" step="any" placeholder="omni"></label>
@@ -154,20 +247,34 @@
 <div id="radio-editor" class="modal" hidden>
   <form id="radio-form">
     <h3 id="rd-title">Radio profile</h3>
+    <p class="hint" id="rd-tpl-note" hidden style="margin-top:0">This is a template. Change what you like and save: it becomes your own radio under My radios, and the template stays as it is.</p>
     <div class="grid2">
       <label class="span2">Name<input name="name" required placeholder="e.g. 2 m mobile 50 W"></label>
+      <label>Type<select name="kind"><option value="station">Station (simplex / user radio)</option><option value="repeater">Repeater (duplex)</option></select></label>
       <label>Band<select id="rd-band"></select></label>
-      <label>Frequency (MHz)<input name="freq_mhz" type="number" step="any" required></label>
+      <label id="rd-freq-l">Frequency (MHz)<input name="freq_mhz" type="number" step="any" required></label>
       <label>TX power (W)<input name="power_w" type="number" step="any" required></label>
+      <label class="span2">Antenna<select name="antenna"></select></label>
       <label>Antenna gain (dBi)<input name="gain_dbi" type="number" step="any" value="0"></label>
       <label>Feedline loss (dB)<input name="loss_db" type="number" step="any" value="0"></label>
+      <label class="rd-dir">Beamwidth (°)<input name="bw" type="number" step="any" placeholder="omni"></label>
+      <label class="rd-dir">Front/back (dB)<input name="fb" type="number" step="any" placeholder="25"></label>
+    </div>
+    <p class="hint" id="rd-ant-note"></p>
+    <div id="rd-rpt" class="grid2">
+      <label>Input / receive (MHz)<input name="input_mhz" type="number" step="any"></label>
+      <label>Offset<select id="rd-offset"></select></label>
+      <label class="span2">Duplexer<select name="duplexer"></select></label>
+      <label>Insertion loss per path (dB)<input name="duplexer_db" type="number" step="any" min="0"></label>
+      <span></span>
+      <p class="hint span2" id="rd-rpt-note"></p>
     </div>
     <p class="hint" id="rd-erp"></p>
     <div class="row gap end">
       <button type="button" id="rd-delete" class="danger">Delete</button>
       <span class="flex"></span>
       <button type="button" id="rd-cancel">Cancel</button>
-      <button type="submit" class="primary">Save</button>
+      <button type="submit" class="primary" id="rd-save">Save</button>
     </div>
   </form>
 </div>
@@ -179,12 +286,46 @@
     <label>B height (<span class="u-len"></span>)<input id="pf-hb" data-u="len" type="number" step="any"></label>
     <button id="pf-swap" class="small">Swap</button>
     <span class="flex"></span>
-    <button id="pf-close" class="small">✕</button>
+    <button id="pf-close" class="small" title="Remove this path from the map">Clear path ✕</button>
   </div>
   <div class="drawer-body">
     <svg id="pf-chart" preserveAspectRatio="none"></svg>
     <div id="pf-stats"></div>
   </div>
+</div>
+
+<div id="links-drawer" class="drawer" hidden>
+  <div class="drawer-head">
+    <strong id="lk-title">Links</strong>
+    <span class="meta" id="lk-sub"></span>
+    <span class="flex"></span>
+    <button id="lk-close" class="small">Close ✕</button>
+  </div>
+  <div class="drawer-body"><div id="lk-table"></div></div>
+</div>
+
+<div id="spot-dialog" class="modal" hidden>
+  <form id="spot-form">
+    <h3>Find the best spot</h3>
+    <p class="hint" style="margin-top:0">PropMap takes the highest point in each of 36 blocks of the area you drew and ranks them by how much area a station there would cover.</p>
+    <div class="grid2">
+      <label class="span2">Station to place<select id="sp-radio"></select></label>
+      <div id="sp-custom" class="grid2 span2">
+        <label>TX power (W)<input id="sp-power" type="number" step="any" value="50"></label>
+        <label>Antenna gain (dBi)<input id="sp-gain" type="number" step="any" value="6"></label>
+      </div>
+      <label>Antenna height (<span class="u-len"></span>)<input id="sp-height" data-u="len" type="number" step="any"></label>
+      <label>Radius (<span class="u-dist"></span>)<input id="sp-radius" data-u="dist" type="number" step="any"></label>
+      <label>Covered means: station<select id="sp-class"></select></label>
+      <label>using<select id="sp-mode"></select></label>
+    </div>
+    <div id="sp-results"></div>
+    <div class="row gap end">
+      <span class="flex"></span>
+      <button type="button" id="sp-cancel">Close</button>
+      <button type="submit" class="primary" id="sp-go">Search</button>
+    </div>
+  </form>
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>

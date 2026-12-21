@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import coverage, engine, store, terrain
+from . import analysis, coverage, engine, environment, store, terrain
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
@@ -17,6 +17,8 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 @asynccontextmanager
 async def lifespan(_app):
     seed_radios()
+    upgrade_templates()
+    upgrade_templates_v3()
     yield
 
 
@@ -35,6 +37,13 @@ class Model(BaseModel):
     time: float = 50
     location: float = 50
     situation: float = 50
+    clutter: str = "none"     # environment.CLUTTER key: none, open, suburban, forest, urban, dense
+    noise: str = "none"       # environment.NOISE key: none, quiet, rural, residential, city
+    study_type: str = "repeater"   # repeater, simplex, aprs, signal: what the study is for
+    # Repeater coordination contours (field strength, dBuV/m) for a 0 dBi antenna at coord_height_m
+    coord_service_dbu: float = 39
+    coord_interference_dbu: float = 19
+    coord_height_m: float = 9.144
 
 
 class Rx(BaseModel):
@@ -50,6 +59,8 @@ class CoverageReq(BaseModel):
     rx: Rx = Field(default_factory=Rx)
     radius_km: float = 40
     resolution_m: Optional[float] = None
+    classes: Optional[list[dict[str, Any]]] = None   # station types; None = handheld / mobile / base
+    modes: Optional[list[dict[str, Any]]] = None     # None = FM, digital voice, APRS, packet 1200/9600
 
 
 class ProfileReq(BaseModel):
@@ -74,7 +85,8 @@ async def api_coverage(req: CoverageReq):
     async with _compute:
         try:
             st = await asyncio.to_thread(coverage.run_study, req.sites, req.model.model_dump(),
-                                         req.rx.model_dump(), req.radius_km, req.resolution_m)
+                                         req.rx.model_dump(), req.radius_km, req.resolution_m,
+                                         classes=req.classes, modes=req.modes)
         except ValueError as e:
             _bad(e)
     return st.summary()
@@ -90,27 +102,115 @@ def _study(sid):
 @app.get("/api/coverage/{sid}.png")
 def api_png(sid: str, mode: str = "signal", min_dbm: Optional[float] = None, max_dbm: Optional[float] = None,
             step_db: float = 6):
-    png, _ = _study(sid).render(mode, min_dbm, max_dbm, step_db)
+    try:
+        png, _ = _study(sid).render(mode, min_dbm, max_dbm, step_db)
+    except KeyError:
+        raise HTTPException(404, f"no such view: {mode}")
     return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.get("/api/coverage/{sid}/legend")
 def api_legend(sid: str, mode: str = "signal", min_dbm: Optional[float] = None, max_dbm: Optional[float] = None,
                step_db: float = 6):
-    return _study(sid).render(mode, min_dbm, max_dbm, step_db)[1]
+    try:
+        return _study(sid).render(mode, min_dbm, max_dbm, step_db)[1]
+    except KeyError:
+        raise HTTPException(404, f"no such view: {mode}")
 
 
 @app.get("/api/coverage/{sid}.kmz")
 def api_kmz(sid: str, mode: str = "signal", min_dbm: Optional[float] = None, max_dbm: Optional[float] = None,
             step_db: float = 6):
-    data = _study(sid).kmz(mode, min_dbm, max_dbm, step_db)
+    try:
+        data = _study(sid).kmz(mode, min_dbm, max_dbm, step_db)
+    except KeyError:
+        raise HTTPException(404, f"no such view: {mode}")
     return Response(data, media_type="application/vnd.google-earth.kmz",
                     headers={"Content-Disposition": f'attachment; filename="coverage-{sid}.kmz"'})
 
 
 @app.get("/api/coverage/{sid}/at")
 def api_at(sid: str, lat: float, lon: float):
-    return {"values": _study(sid).value_at(lat, lon)}
+    values, modes = _study(sid).value_at(lat, lon)
+    return {"values": values, "modes": modes}
+
+
+@app.get("/api/coverage/{sid}")
+def api_study(sid: str):
+    """Everything a report needs about a study."""
+    st = _study(sid)
+    return {**st.summary(), "site_details": st.sites, "model": st.model, "rx": st.rx,
+            "created": st.created}
+
+
+@app.get("/api/environment")
+def api_environment(freq_mhz: float = 146.0, heights: str = "1.524,9.144"):
+    """Clutter loss per environment at the given antenna heights, and noise penalty per environment."""
+    hs = [float(h) for h in heights.split(",") if h.strip()][:8]
+    d = environment.describe()
+    for k, v in d["clutter"].items():
+        v["loss_db"] = [round(environment.clutter_loss_db(freq_mhz, h, k), 1) for h in hs]   # same order as heights
+    for k, v in d["noise"].items():
+        v["penalty_db"] = round(environment.noise_penalty_db(freq_mhz, k), 1)
+    return d
+
+
+class LinksReq(BaseModel):
+    sites: list[dict[str, Any]]
+    model: Model = Field(default_factory=Model)
+    required_dbm: float = -113
+
+
+@app.post("/api/links")
+async def api_links(req: LinksReq):
+    async with _compute:
+        try:
+            return await asyncio.to_thread(analysis.link_matrix, req.sites, req.model.model_dump(), req.required_dbm)
+        except ValueError as e:
+            _bad(e)
+
+
+def _compare(a, b, view):
+    try:
+        return analysis.compare(a, b, view)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except KeyError:
+        _bad(f"both studies need the view {view}")
+
+
+@app.get("/api/compare")
+async def api_compare(a: str, b: str, view: str = "signal"):
+    r = await asyncio.to_thread(_compare, a, b, view)
+    return {k: v for k, v in r.items() if k != "png"}
+
+
+@app.get("/api/compare.png")
+async def api_compare_png(a: str, b: str, view: str = "signal"):
+    r = await asyncio.to_thread(_compare, a, b, view)
+    return Response(r["png"], media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
+class BestSpotReq(BaseModel):
+    bounds: list[list[float]]
+    station: dict[str, Any]
+    cls: dict[str, Any]
+    mode: dict[str, Any]
+    model: Model = Field(default_factory=Model)
+    rx: Rx = Field(default_factory=Rx)
+    radius_km: float = 25
+
+
+@app.post("/api/bestspot")
+async def api_bestspot(req: BestSpotReq):
+    if not 1 <= req.radius_km <= 150:
+        _bad("radius must be 1 … 150 km")
+    async with _compute:
+        try:
+            return await asyncio.to_thread(analysis.best_spots, req.bounds, req.station, req.cls, req.mode,
+                                           req.model.model_dump(), req.rx.model_dump(), req.radius_km)
+        except ValueError as e:
+            _bad(e)
 
 
 @app.get("/api/elevation")
@@ -187,12 +287,95 @@ DEFAULT_RADIOS = [
 ]
 
 
+# Extra fields for templates: antenna presets and repeater (duplex) settings.
+TEMPLATE_EXTRA = {
+    "2 m repeater 100 W": {"kind": "repeater", "antenna": "custom", "input_mhz": 146.34, "duplexer": "cavity", "duplexer_db": 1.3},
+    "2 m handheld 5 W": {"antenna": "duck", "gain_dbi": -2}, "70 cm handheld 5 W": {"antenna": "duck", "gain_dbi": -2},
+}
+REPEATER_TEMPLATES = [
+    # name, output MHz, W, dBi, feedline dB, extra
+    ("10 m repeater 50 W (split site)", 29.62, 50, 2.1, 1, {"kind": "repeater", "antenna": "dipole", "input_mhz": 29.52, "duplexer": "none", "duplexer_db": 0}),
+    ("6 m repeater 50 W", 53.05, 50, 5.1, 1.5, {"kind": "repeater", "antenna": "fd2", "input_mhz": 52.05, "duplexer": "cavity", "duplexer_db": 1.5}),
+    ("2 m repeater 50 W", 146.94, 50, 8.1, 2, {"kind": "repeater", "antenna": "col6", "input_mhz": 146.34, "duplexer": "cavity", "duplexer_db": 1.3}),
+    ("1.25 m repeater 50 W", 224.5, 50, 5.1, 2, {"kind": "repeater", "antenna": "col3", "input_mhz": 222.9, "duplexer": "cavity", "duplexer_db": 1.2}),
+    ("70 cm repeater 50 W", 444.5, 50, 8.1, 2.5, {"kind": "repeater", "antenna": "col6", "input_mhz": 449.5, "duplexer": "cavity", "duplexer_db": 1.2}),
+    ("33 cm repeater 25 W", 927.5, 25, 8.1, 3, {"kind": "repeater", "antenna": "col6", "input_mhz": 902.5, "duplexer": "cavity", "duplexer_db": 1.5}),
+    ("23 cm repeater 10 W", 1282.5, 10, 8.1, 3, {"kind": "repeater", "antenna": "col6", "input_mhz": 1270.5, "duplexer": "cavity", "duplexer_db": 1.5}),
+]
+
+DATA_TEMPLATES = [
+    ("AREDN 2.4 GHz sector node", 2397.0, 0.4, 15, 0.5, {"antenna": "custom", "bw": 120, "fb": 20}),
+    ("AREDN 2.4 GHz omni node", 2397.0, 0.4, 10, 0.5, {"antenna": "custom"}),
+    ("AREDN 5.8 GHz sector node", 5805.0, 0.4, 17, 0.5, {"antenna": "custom", "bw": 90, "fb": 25}),
+    ("AREDN 900 MHz omni node", 912.0, 0.5, 8, 1, {"antenna": "custom"}),
+    ("Wi-Fi access point 2.4 GHz", 2437.0, 0.1, 5, 0.5, {"antenna": "custom"}),
+]
+
+def _template_doc(name, f, p, g, l, extra=None):
+    d = {"name": name, "freq_mhz": f, "power_w": p, "gain_dbi": g, "loss_db": l, "kind": "station", "template": True}
+    d.update(TEMPLATE_EXTRA.get(name, {}))
+    d.update(extra or {})
+    return d
+
+
+def _all_templates():
+    return ([_template_doc(*row) for row in DEFAULT_RADIOS] + [_template_doc(*row) for row in REPEATER_TEMPLATES]
+            + [_template_doc(*row) for row in DATA_TEMPLATES])
+
+
 def seed_radios():
-    if store.get_item("meta", "radios_seeded"):
+    """Write the starter templates once; mark untouched ones from before templates existed."""
+    if not store.get_item("meta", "radios_seeded"):
+        for row in DEFAULT_RADIOS:
+            store.put_item("radio", _template_doc(*row))
+        store.put_item("meta", {"id": "radios_seeded"})
+        store.put_item("meta", {"id": "templates_marked"})
+        for row in REPEATER_TEMPLATES + DATA_TEMPLATES:
+            store.put_item("radio", _template_doc(*row))
+        store.put_item("meta", {"id": "templates_v2"})
+        store.put_item("meta", {"id": "templates_v3"})
         return
-    for name, f, p, g, l in DEFAULT_RADIOS:
-        store.put_item("radio", {"name": name, "freq_mhz": f, "power_w": p, "gain_dbi": g, "loss_db": l})
-    store.put_item("meta", {"id": "radios_seeded"})
+    if not store.get_item("meta", "templates_marked"):
+        defaults = {row[0]: _template_doc(*row) for row in DEFAULT_RADIOS}
+        for r in store.list_items("radio"):
+            d = defaults.get(r.get("name"))
+            if d and "template" not in r and all(r.get(k) == d[k] for k in ("freq_mhz", "power_w", "gain_dbi", "loss_db")):
+                store.put_item("radio", {**r, "template": True})
+        store.put_item("meta", {"id": "templates_marked"})
+
+
+def upgrade_templates():
+    """v2: repeater templates, and repeater/antenna fields on untouched starter templates."""
+    if store.get_item("meta", "templates_v2"):
+        return
+    have = {r.get("name"): r for r in store.list_items("radio")}
+    for row in REPEATER_TEMPLATES:
+        if row[0] not in have:
+            store.put_item("radio", _template_doc(*row))
+    for name, extra in TEMPLATE_EXTRA.items():
+        r = have.get(name)
+        if r and r.get("template") and "kind" not in r:
+            store.put_item("radio", {**r, **extra})
+    store.put_item("meta", {"id": "templates_v2"})
+
+
+def upgrade_templates_v3():
+    """v3: AREDN / Wi-Fi data templates."""
+    if store.get_item("meta", "templates_v3"):
+        return
+    have = {r.get("name") for r in store.list_items("radio")}
+    for row in DATA_TEMPLATES:
+        if row[0] not in have:
+            store.put_item("radio", _template_doc(*row))
+    store.put_item("meta", {"id": "templates_v3"})
+
+
+@app.post("/api/radios/templates/restore")
+def radios_restore_templates():
+    """Bring back any starter template that was deleted (matched by name)."""
+    have = {r.get("name") for r in store.list_items("radio") if r.get("template")}
+    added = [store.put_item("radio", t) for t in _all_templates() if t["name"] not in have]
+    return {"restored": len(added)}
 
 
 @app.get("/api/settings")

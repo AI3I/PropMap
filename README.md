@@ -54,7 +54,13 @@ This copies the app to `/opt/PropMap`, builds the engine, creates a `propmap` sy
 runs the ITM self-test and starts `propmap.service` on `127.0.0.1:8095`. Saved data and the
 terrain cache live in `/var/lib/propmap`. Re-run it to upgrade. Override the listen address
 or paths in `/etc/propmap.env` (`PROPMAP_HOST`, `PROPMAP_PORT`, `PROPMAP_DB`,
-`PROPMAP_TERRAIN_CACHE`).
+`PROPMAP_TERRAIN_CACHE`, `PROPMAP_MAX_CELLS`).
+
+### Raspberry Pi
+
+A Pi 4 (64-bit Raspberry Pi OS) runs PropMap; studies are slower than on a desktop. Set
+`PROPMAP_MAX_CELLS=300000` in `/etc/propmap.env` so automatic-resolution studies use about
+550 × 550 cells, and give the Pi a heatsink or fan: studies keep all four cores busy.
 
 To publish on ports 80/443, put nginx (or any reverse proxy) in front of it:
 see `deploy/nginx-propmap.conf.example`.

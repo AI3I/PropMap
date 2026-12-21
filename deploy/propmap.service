@@ -12,7 +12,8 @@ Environment=PROPMAP_HOST=127.0.0.1
 Environment=PROPMAP_PORT=8095
 Environment=PROPMAP_DB=/var/lib/propmap/propmap.db
 Environment=PROPMAP_TERRAIN_CACHE=/var/lib/propmap/terrarium
-# Local overrides (host, port, paths) go here.
+# Local overrides (host, port, paths) go here. On a Raspberry Pi 4, add
+# PROPMAP_MAX_CELLS=300000 to keep studies to ~10-20 s.
 EnvironmentFile=-/etc/propmap.env
 # One worker: coverage results are held in memory between requests, and each
 # study already uses every CPU core.

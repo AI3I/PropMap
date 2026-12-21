@@ -1,6 +1,7 @@
 """Coverage studies, rendering and path profiles."""
 import io
 import math
+import os
 import time
 import uuid
 import zipfile
@@ -10,7 +11,7 @@ from xml.sax.saxutils import escape
 import numpy as np
 from PIL import Image
 
-from . import engine, terrain
+from . import engine, environment as env, terrain
 
 C_LIGHT = 299792458.0
 K_FACTOR = 4.0 / 3.0
@@ -63,15 +64,40 @@ def site_itm(site, model):
     return engine.itm_params(m)
 
 
+def duplexer_db(site):
+    """Insertion loss of a duplexer shared by TX and RX (0 when not duplex or when split-site)."""
+    if not site.get("duplex") or split_rx(site):
+        return 0.0
+    return max(0.0, float(site.get("duplexer_db") or 0))
+
+
+def split_rx(site):
+    """The separate receive site of a split-site repeater, or None."""
+    r = site.get("rx_site") if site.get("duplex") else None
+    if not r or r.get("lat") is None or r.get("lon") is None:
+        return None
+    if engine.distance(float(site["lat"]), float(site["lon"]), float(r["lat"]), float(r["lon"])) < 30:
+        return None   # same spot: treat as a normal duplex site
+    return r
+
+
+def input_mhz(site, model):
+    out = float(site.get("freq_mhz") or model["freq_mhz"])
+    f = site.get("input_mhz") if site.get("duplex") else None
+    return float(f) if f and 20 <= float(f) <= 20000 else out
+
+
 def site_eirp(site):
     p_dbm = w_to_dbm(float(site.get("power_w", 50)))
-    return p_dbm + float(site.get("gain_dbi", 0)) - float(site.get("loss_db", 0))
+    return p_dbm + float(site.get("gain_dbi", 0)) - float(site.get("loss_db", 0)) - duplexer_db(site)
 
 
 # ---------------------------------------------------------------- studies
 
 class Study:
-    def __init__(self, sites, model, rx, lat_rows, lon_cols, bounds, signal, elapsed, dem_zoom, res_m):
+    def __init__(self, sites, model, rx, lat_rows, lon_cols, bounds, signal, elapsed, dem_zoom, res_m,
+                 radius_km=None, classes=None, class_grids=None, dist_km=None, modes=None, env_info=None, coord=None):
+        self.coord = coord
         self.id = uuid.uuid4().hex[:12]
         self.sites, self.model, self.rx = sites, model, rx
         self.lat_rows, self.lon_cols, self.bounds = lat_rows, lon_cols, bounds
@@ -82,7 +108,73 @@ class Study:
             self.best_idx = filled.argmax(axis=0)
             self.count = (filled >= rx["threshold_dbm"]).sum(axis=0)
         self.elapsed, self.dem_zoom, self.res_m = elapsed, dem_zoom, res_m
+        self.radius_km = radius_km
+        self.classes = classes or []              # station types (handheld / mobile / base ...)
+        # key -> {"two": best min(out,in), "up": best station->site, "down": best site->station}, dBm, -inf = no path
+        self.class_grids = class_grids or {}
+        self.dist_km = dist_km                    # distance to the nearest transmitting site
+        self.modes = modes or []
+        self.env_info = env_info or {"noise_db": 0.0}
+        self.noise_db = float(self.env_info.get("noise_db", 0.0))
         self.created = time.time()
+
+    def _grid(self, c, m):
+        return self.class_grids[c["key"]][DIR_KEYS[m.get("direction", "two-way")]]
+
+    def req(self, m):
+        """What a mode needs here: its typical-radio level plus the local noise penalty."""
+        return float(m["required_dbm"]) + self.noise_db
+
+    def class_stats(self, c, m):
+        """How usable one mode is for one station type, and out to what distance."""
+        thr = self.req(m)
+        g = self._grid(c, m)
+        in_area = np.isfinite(g)
+        covered = g >= thr
+        n_area = int(np.count_nonzero(in_area))
+        share = (int(np.count_nonzero(covered)) / n_area) if n_area else 0.0
+        d = self.dist_km[in_area]
+        cov = covered[in_area]
+        rmax = float(self.radius_km or (d.max() if d.size else 0))
+        bw = max(rmax / 30, 0.25)
+        nb = max(1, int(math.ceil(rmax / bw)))
+        idx = np.clip((d / bw).astype(int), 0, nb - 1)
+        tot = np.bincount(idx, minlength=nb)
+        hit = np.bincount(idx, weights=cov, minlength=nb)
+        frac = np.where(tot > 0, hit / np.maximum(tot, 1), np.nan)
+
+        def reach(level):
+            for k in range(nb):
+                if tot[k] and frac[k] < level:
+                    return round(k * bw, 2)
+            return round(rmax, 2)
+
+        far = float(np.percentile(d[cov], 98)) if cov.any() else 0.0
+        # Finer rings for the client's "by distance" table (25 mi / 40 km bands).
+        rb = max(rmax / 64, 0.25)
+        rn = max(1, int(math.ceil(rmax / rb)))
+        ri = np.clip((d / rb).astype(int), 0, rn - 1)
+        rings = {"bw_km": round(rb, 4), "tot": np.bincount(ri, minlength=rn).tolist(),
+                 "hit": np.bincount(ri, weights=cov, minlength=rn).astype(int).tolist()}
+        rating = ("Excellent" if share >= 0.8 else "Good" if share >= 0.6 else "Fair" if share >= 0.35
+                  else "Limited" if share >= 0.1 else "Very limited")
+        note = ""
+        direction = m.get("direction", "two-way")
+        if direction != "down" and self.sites:
+            site_w = sorted(float(s.get("power_w") or 0) for s in self.sites)[len(self.sites) // 2]
+            cw = float(c.get("power_w") or 0)
+            if direction == "up":
+                note = f"Only the site has to hear you: your {cw:g} W sets the range."
+            elif cw > 0 and site_w > 0:
+                diff = 10 * math.log10(site_w / cw)
+                if diff >= 1:
+                    note = (f"Talk-back limited: {cw:g} W gets back to the site {diff:.0f} dB weaker "
+                            f"than the site's {site_w:g} W reaches you.")
+                elif diff <= -1:
+                    note = f"Limited by the site's {site_w:g} W, not by this station."
+        return {"class": c["key"], "mode": m["key"], "share": round(share, 3), "rating": rating,
+                "area_km2": round(int(np.count_nonzero(covered)) * (self.res_m / 1000) ** 2, 1),
+                "solid_km": reach(0.8), "usable_km": reach(0.5), "far_km": round(far, 2), "note": note, "rings": rings}
 
     def summary(self):
         thr = self.rx["threshold_dbm"]
@@ -100,12 +192,34 @@ class Study:
         return {"id": self.id, "bounds": self.bounds, "width": len(self.lon_cols), "height": len(self.lat_rows),
                 "resolution_m": round(self.res_m, 1), "dem_zoom": self.dem_zoom, "elapsed_s": round(self.elapsed, 2),
                 "covered_km2": round(int(np.count_nonzero(covered)) * cell_km2, 1), "sites": per_site,
-                "lat_mid": lat_mid}
+                "lat_mid": lat_mid, "radius_km": self.radius_km, "env": self.env_info,
+                "classes": [{k: c.get(k) for k in ("key", "name", "power_w", "gain_dbi", "height_m")} for c in self.classes],
+                "modes": [{k: m.get(k) for k in ("key", "name", "required_dbm", "direction", "note")} for m in self.modes],
+                "matrix": [self.class_stats(c, m) for m in self.modes for c in self.classes],
+                "coord": self.coord_stats()}
+
+    def coord_stats(self):
+        if self.coord is None:
+            return None
+        cell_km2 = (self.res_m / 1000) ** 2
+        f = float(self.sites[0].get("freq_mhz") or self.model["freq_mhz"]) if self.sites else float(self.model["freq_mhz"])
+        out = {"height_m": float(self.model.get("coord_height_m") or 9.144), "contours": []}
+        for key, label in (("service", "Service"), ("interference", "Interference")):
+            dbu = float(self.model.get(f"coord_{key}_dbu", 39 if key == "service" else 19))
+            m = self.coord >= dbu
+            d = self.dist_km[m]
+            out["contours"].append({"key": key, "label": label, "dbu": dbu,
+                                    "dbm_0dbi": round(dbu - 20 * math.log10(f) - 77.2, 1),
+                                    "area_km2": round(int(np.count_nonzero(m)) * cell_km2, 1),
+                                    "typical_km": round(float(np.percentile(d, 50)), 1) if d.size else 0.0,
+                                    "far_km": round(float(np.percentile(d, 98)), 1) if d.size else 0.0,
+                                    "edge": bool(d.size and np.percentile(d, 98) >= 0.97 * self.radius_km)})
+        return out
 
     def value_at(self, lat, lon):
         (s, w), (n, e) = self.bounds
         if not (s <= lat <= n and w <= lon <= e):
-            return None
+            return None, []
         c = int(np.clip(np.searchsorted(self.lon_cols, lon), 0, len(self.lon_cols) - 1))
         r = int(np.clip(np.searchsorted(-self.lat_rows, -lat), 0, len(self.lat_rows) - 1))
         out = []
@@ -115,17 +229,51 @@ class Study:
                 out.append({"name": site.get("name"), "dbm": round(v, 1), "s": s_units(v),
                             "uv": round(dbm_to_uv(v), 3)})
         out.sort(key=lambda x: -x["dbm"])
-        return out
+        modes = []
+        for m in self.modes:
+            row = []
+            for k in self.classes:
+                v = float(self._grid(k, m)[r, c])
+                if math.isfinite(v):
+                    mg = v - self.req(m)
+                    row.append({"name": k["name"], "margin_db": round(mg, 1), "ok": mg >= 0})
+            if row:
+                modes.append({"name": m["name"], "classes": row})
+        return out, modes
 
     def render(self, mode="signal", min_dbm=None, max_dbm=None, step_db=6):
         thr = self.rx["threshold_dbm"]
         lo = thr if min_dbm is None else min_dbm
         hi = lo + 50 if max_dbm is None else max_dbm
-        h, w = self.best.shape
+        grid = self.best
+        margin = mode.startswith("cm:")
+        if margin:   # station type x mode: colour by margin over that mode's requirement
+            _, ck, mk = (mode.split(":") + ["", ""])[:3]
+            c = next((x for x in self.classes if x["key"] == ck), None)
+            m = next((x for x in self.modes if x["key"] == mk), None)
+            if c is None or m is None:
+                raise KeyError(mode)
+            grid = self._grid(c, m)
+            thr = self.req(m)
+            dir_label = {"two-way": "both ways", "up": "you → site", "down": "site → you"}[m.get("direction", "two-way")]
+            lo = thr if min_dbm is None else min_dbm
+            hi = lo + 50 if max_dbm is None else max_dbm
+        h, w = grid.shape
         rgba = np.zeros((h, w, 4), dtype=np.uint8)
-        mask = self.best >= lo
+        mask = grid >= lo
         legend = []
-        if mode == "best":
+        if mode == "coord":
+            if self.coord is None:
+                raise KeyError(mode)
+            svc = float(self.model.get("coord_service_dbu", 39))
+            itf = float(self.model.get("coord_interference_dbu", 19))
+            for lo_, hi_, col, lab, sub in ((svc, np.inf, (46, 139, 87), f"≥ {svc:g} dBµV/m", "service contour"),
+                                            (itf, svc, (240, 170, 40), f"{itf:g} … {svc:g} dBµV/m", "interference contour")):
+                m = (self.coord >= lo_) & (self.coord < hi_)
+                rgba[m, :3] = col
+                rgba[m, 3] = 255
+                legend.append({"label": lab, "sub": sub, "color": "#%02x%02x%02x" % col})
+        elif mode == "best":
             for i, s in enumerate(self.sites):
                 m = mask & (self.best_idx == i)
                 rgba[m, :3] = _hex(s.get("color"))
@@ -142,14 +290,19 @@ class Study:
         else:
             step = max(float(step_db), 1.0)
             nb = max(1, int(math.ceil((hi - lo) / step)))
-            band = np.clip(np.floor((np.where(mask, self.best, lo) - lo) / step), 0, nb - 1).astype(int)
+            band = np.clip(np.floor((np.where(mask, grid, lo) - lo) / step), 0, nb - 1).astype(int)
             lut = np.array([ramp_color(k / max(nb - 1, 1)) for k in range(nb)], dtype=np.uint8)
             rgba[..., :3] = lut[band]
             rgba[..., 3] = np.where(mask, 255, 0)
             for k in range(nb - 1, -1, -1):
                 a = lo + k * step
-                lab = f"≥ {a:.0f} dBm" if k == nb - 1 else f"{a:.0f} … {a + step:.0f}"
-                legend.append({"label": lab, "sub": s_units(a), "color": "#%02x%02x%02x" % tuple(lut[k])})
+                if margin:   # station-type maps: label by fade margin over the threshold
+                    m0 = a - thr
+                    lab = f"≥ +{m0:.0f} dB margin" if k == nb - 1 else f"+{m0:.0f} … +{m0 + step:.0f} dB"
+                    legend.append({"label": lab, "sub": dir_label, "color": "#%02x%02x%02x" % tuple(lut[k])})
+                else:
+                    lab = f"≥ {a:.0f} dBm" if k == nb - 1 else f"{a:.0f} … {a + step:.0f}"
+                    legend.append({"label": lab, "sub": s_units(a), "color": "#%02x%02x%02x" % tuple(lut[k])})
         buf = io.BytesIO()
         Image.fromarray(rgba, "RGBA").save(buf, "PNG", optimize=False, compress_level=6)
         return buf.getvalue(), legend
@@ -203,16 +356,58 @@ def get_study(sid):
     return _studies.get(sid)
 
 
-def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=1_500_000):
+DEFAULT_CLASSES = [
+    {"key": "handheld", "name": "Handheld", "power_w": 5, "gain_dbi": -2, "height_m": 1.524},
+    {"key": "mobile", "name": "Mobile", "power_w": 50, "gain_dbi": 2, "height_m": 1.524},
+    {"key": "base", "name": "Base", "power_w": 50, "gain_dbi": 4, "height_m": 9.144},
+]
+
+
+DIR_KEYS = {"two-way": "two", "up": "up", "down": "down"}
+
+# Signal each mode needs for reliable use with a typical radio (dBm), and which way it must work.
+DEFAULT_MODES = [
+    {"key": "fm", "name": "FM voice", "required_dbm": -113, "direction": "two-way",
+     "note": "Clean, low-noise FM (about 20 dB SINAD). Readable but noisy down to about -119 dBm."},
+    {"key": "digital", "name": "Digital voice", "required_dbm": -117, "direction": "two-way",
+     "note": "DMR, P25, D-STAR, YSF, M17: clear to about 1% bit errors, then drops out abruptly."},
+    {"key": "aprs", "name": "APRS 1200", "required_dbm": -110, "direction": "two-way",
+     "note": "Your beacon must reach a digipeater or igate, and its packets must reach you; needs clean audio."},
+    {"key": "pkt1200", "name": "Packet 1200", "required_dbm": -110, "direction": "two-way",
+     "note": "Connected mode (BBS, Winlink): both ends must decode; retries slow it near the edge."},
+    {"key": "pkt9600", "name": "Packet 9600", "required_dbm": -104, "direction": "two-way",
+     "note": "About 6 dB more than 1200 baud, and a flat audio path (data port)."},
+]
+
+
+# Cap on cells per study. Lower it on slow hardware (e.g. PROPMAP_MAX_CELLS=300000 on a Raspberry Pi 4).
+MAX_CELLS = int(os.environ.get("PROPMAP_MAX_CELLS", "1500000"))
+
+
+def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=None, classes=None, modes=None):
     if not sites:
         raise ValueError("no sites enabled")
     for s in sites:
         f = float(s.get("freq_mhz") or model["freq_mhz"])
         if not 20 <= f <= 20000:
             raise ValueError(f"{s.get('name', 'site')}: {f:g} MHz is outside the 20 MHz … 20 GHz Longley-Rice range")
+    classes = DEFAULT_CLASSES if classes is None else classes
+    modes = DEFAULT_MODES if modes is None else modes
+    for i, m in enumerate(modes):
+        m.setdefault("key", f"m{i}")
+        m.setdefault("name", m["key"])
+        if m.get("direction") not in DIR_KEYS:
+            m["direction"] = "two-way"
+        m["required_dbm"] = float(m.get("required_dbm") if m.get("required_dbm") is not None else rx["threshold_dbm"])
+    for i, c in enumerate(classes):
+        c.setdefault("key", f"c{i}")
+        if not 0.5 <= float(c.get("height_m") or 0) <= 3000:
+            raise ValueError(f"{c.get('name', 'station')}: antenna height must be 0.5 … 3000 m")
     t0 = time.time()
+    max_cells = max_cells or MAX_CELLS
     radius_m = float(radius_km) * 1000
     boxes = [terrain.bbox_around(s["lat"], s["lon"], radius_m) for s in sites]
+    boxes += [terrain.bbox_around(r["lat"], r["lon"], 1000) for r in map(split_rx, sites) if r]
     south, west = min(b[0] for b in boxes), min(b[1] for b in boxes)
     north, east = max(b[2] for b in boxes), max(b[3] for b in boxes)
     lat_mid = (south + north) / 2
@@ -225,7 +420,8 @@ def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=1_500_00
     x0, y0 = terrain.lonlat_to_px(west, north, zoom)
     x1, y1 = terrain.lonlat_to_px(east, south, zoom)
     span_px = max(x1 - x0, y1 - y0)
-    stride = (resolution_m / dem_res) if resolution_m else max(1.0, span_px / 1000)
+    auto_px = min(1000.0, math.sqrt(max_cells))
+    stride = (resolution_m / dem_res) if resolution_m else max(1.0, span_px / auto_px)
     stride = max(stride, math.sqrt((x1 - x0) * (y1 - y0) / max_cells), 0.5)
     ncols, nrows = max(2, int(math.ceil((x1 - x0) / stride))), max(2, int(math.ceil((y1 - y0) / stride)))
     xs = x0 + (np.arange(ncols) + 0.5) * stride
@@ -236,20 +432,120 @@ def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=1_500_00
     e_lon, s_lat = terrain.px_to_lonlat(x0 + ncols * stride, y0 + nrows * stride, zoom)
     res_m = stride * dem_res
 
-    rxp = engine.RxParams(float(rx["height_m"]), float(rx.get("gain_dbi", 0)) - float(rx.get("loss_db", 0)))
+    # Path gain (antenna pattern minus ITM loss) per site, for each distinct receive height.
+    # Received level is then just arithmetic: EIRP + path gain + receive antenna net gain,
+    # and the return path uses the same loss (reciprocity) with the station's own power.
     step_m = max(dem_res, 10.0)
-    layers = []
+    clutter = model.get("clutter") or "none"
+    f_net = float(model["freq_mhz"])
+    eh = lambda h: round(env.itm_height(h, clutter), 2)     # terrain-model height (top of clutter if higher)
+    coord_h = float(model.get("coord_height_m") or 9.144)
+    want_coord = (model.get("study_type") or "repeater") == "repeater"
+    heights = {eh(rx["height_m"])} | {eh(c["height_m"]) for c in classes} | ({round(coord_h, 2)} if want_coord else set())
+    gain = {}
+    for h in heights:
+        gain[h] = _gain_layers(mos, sites, model, h, clutter, lat_rows, lon_cols, radius_km, step_m)
+    eirp = np.array([site_eirp(s) for s in sites], dtype=np.float32)[:, None, None]
+    # Talk-in (station -> repeater receiver): input frequency, and the receive site for split-site systems.
+    gain_in, site_net_in = _talkin_layers(gain, mos, sites, model, clutter, lat_rows, lon_cols, radius_km, step_m)
+    rx_net = float(rx.get("gain_dbi", 0)) - float(rx.get("loss_db", 0))
+    rx_clutter = env.clutter_loss_db(f_net, rx["height_m"], clutter)
+    signal = gain[eh(rx["height_m"])] + eirp + rx_net - rx_clutter
+
+    class_grids = {}
+    for c in classes:
+        c["clutter_db"] = round(env.clutter_loss_db(f_net, c["height_m"], clutter), 1)
+        g = gain[eh(c["height_m"])] - c["clutter_db"]
+        g_in = gain_in[eh(c["height_m"])] - c["clutter_db"]
+        net = float(c.get("gain_dbi") or 0) - float(c.get("loss_db") or 0)
+        talk_out = g + eirp + net                                                        # site -> station
+        talk_in = g_in + w_to_dbm(float(c.get("power_w") or 0.001)) + net + site_net_in  # station -> site
+        best = lambda a: np.where(np.isnan(a), -np.inf, a).max(axis=0).astype(np.float32)
+        class_grids[c["key"]] = {"two": best(np.minimum(talk_out, talk_in)), "up": best(talk_in), "down": best(talk_out)}
+
+    # Coordination: field strength (dBuV/m) for a 0 dBi antenna at coord_h, terrain only (no receive clutter).
+    coord = None
+    if want_coord:
+        f_out = np.array([float(s.get("freq_mhz") or f_net) for s in sites], dtype=np.float32)[:, None, None]
+        with np.errstate(invalid="ignore"):
+            dbu = gain[round(coord_h, 2)] + eirp + 20 * np.log10(f_out) + 77.2
+            coord = np.where(np.isnan(dbu), -np.inf, dbu).max(axis=0).astype(np.float32)
+
+    # Distance to the nearest site, for "solid / usable out to X" ranges.
+    la = np.radians(lat_rows)[:, None]
+    lo = np.radians(lon_cols)[None, :]
+    dist = None
     for s in sites:
-        tx = engine.TxSite(float(s["lat"]), float(s["lon"]), float(s["height_m"]), site_eirp(s),
-                           float(s.get("az") or 0), float(s.get("bw") or 0), float(s.get("fb") or 25))
-        layers.append(engine.coverage(mos, site_itm(s, model), tx, rxp, lat_rows, lon_cols,
-                                      float(s.get("radius_km") or radius_km) * 1000, step_m, 600))
+        p, l = math.radians(s["lat"]), math.radians(s["lon"])
+        hv = np.sin((la - p) / 2) ** 2 + np.cos(la) * math.cos(p) * np.sin((lo - l) / 2) ** 2
+        d = (2 * 6371.0088 * np.arcsin(np.sqrt(np.minimum(hv, 1.0)))).astype(np.float32)
+        dist = d if dist is None else np.minimum(dist, d)
+
     st = Study(sites, model, rx, lat_rows, lon_cols, [[s_lat, w_lon], [n_lat, e_lon]],
-               np.stack(layers), time.time() - t0, zoom, res_m)
+               signal, time.time() - t0, zoom, res_m, radius_km=float(radius_km), classes=classes,
+               class_grids=class_grids, dist_km=dist, modes=modes,
+               env_info=env_info(model, rx_clutter), coord=coord)
     _studies[st.id] = st
     while len(_studies) > MAX_STUDIES:
         _studies.popitem(last=False)
     return st
+
+
+def _gain_layers(mos, sites, model, rx_itm_h, clutter, lat_rows, lon_cols, radius_km, step_m):
+    """Path gain (pattern - ITM loss - site clutter loss) per site, receiver at rx_itm_h."""
+    rxp = engine.RxParams(rx_itm_h, 0.0)
+    layers = []
+    for s in sites:
+        f = float(s.get("freq_mhz") or model["freq_mhz"])
+        tx = engine.TxSite(float(s["lat"]), float(s["lon"]), env.itm_height(s["height_m"], clutter), 0.0,
+                           float(s.get("az") or 0), float(s.get("bw") or 0), float(s.get("fb") or 25))
+        g = engine.coverage(mos, site_itm(s, model), tx, rxp, lat_rows, lon_cols,
+                            float(s.get("radius_km") or radius_km) * 1000, step_m, 600)
+        layers.append(g - env.clutter_loss_db(f, s["height_m"], clutter))
+    return np.stack(layers)
+
+
+def _talkin_layers(gain, mos, sites, model, clutter, lat_rows, lon_cols, radius_km, step_m):
+    """Path gain toward each site's receiver, per terrain-model height, and the receiver's net gain.
+
+    Same-site duplex: the uplink path is the downlink path at the input frequency, so only the
+    frequency term changes (about 20 log10(f_in / f_out)). Split-site: the path goes to the
+    receive site instead, computed with its own location, height and antenna."""
+    net_in, split = [], []
+    for i, s in enumerate(sites):
+        r = split_rx(s)
+        if r:
+            split.append(i)
+            net_in.append(float(r.get("gain_dbi") or 0) - float(r.get("loss_db") or 0))
+        else:
+            net_in.append(float(s.get("gain_dbi", 0)) - float(s.get("loss_db", 0)) - duplexer_db(s))
+    corr = np.array([0.0 if i in split else -20 * math.log10(input_mhz(s, model) / float(s.get("freq_mhz") or model["freq_mhz"]))
+                     for i, s in enumerate(sites)], dtype=np.float32)[:, None, None]
+    out = {}
+    for h, g in gain.items():
+        gi = g + corr
+        if split:
+            rxs = []
+            for i in split:
+                s, r = sites[i], split_rx(sites[i])
+                reach = float(s.get("radius_km") or radius_km) + engine.distance(s["lat"], s["lon"], r["lat"], r["lon"]) / 1000
+                rxs.append({"lat": float(r["lat"]), "lon": float(r["lon"]), "height_m": float(r.get("height_m") or s["height_m"]),
+                            "freq_mhz": input_mhz(s, model), "radius_km": reach,
+                            "az": r.get("az"), "bw": r.get("bw"), "fb": r.get("fb")})
+            layers = _gain_layers(mos, rxs, model, h, clutter, lat_rows, lon_cols, radius_km, step_m)
+            for k, i in enumerate(split):
+                gi[i] = np.where(np.isnan(g[i]), np.nan, layers[k])   # keep to the study radius
+        out[h] = gi
+    return out, np.array(net_in, dtype=np.float32)[:, None, None]
+
+
+def env_info(model, rx_clutter_db=0.0):
+    clutter = model.get("clutter") or "none"
+    noise = model.get("noise") or "none"
+    f = float(model["freq_mhz"])
+    return {"clutter": clutter, "clutter_label": env.CLUTTER.get(clutter, env.CLUTTER["none"])[0],
+            "noise": noise, "noise_label": env.NOISE.get(noise, env.NOISE["none"])[0],
+            "noise_db": round(env.noise_penalty_db(f, noise), 1), "rx_clutter_db": round(rx_clutter_db, 1)}
 
 
 def terrain_span_km(s, w, n, e):
@@ -280,7 +576,10 @@ def path_profile(a, b, model, rx_default):
     if not 20 <= freq <= 20000:
         raise ValueError(f"{freq:g} MHz is outside the 20 MHz … 20 GHz Longley-Rice range")
     params = site_itm({"freq_mhz": freq}, model)
-    itm = engine.p2p(params, ha, hb, elev, d)
+    clutter = model.get("clutter") or "none"
+    ca, cb = env.clutter_loss_db(freq, ha, clutter), env.clutter_loss_db(freq, hb, clutter)
+    itm = engine.p2p(params, env.itm_height(ha, clutter), env.itm_height(hb, clutter), elev, d)
+    itm["loss_db"] += ca + cb   # through the clutter at each end
 
     # Geometry for display: terrain raised by the k=4/3 earth bulge, straight LOS ray.
     bulge = dist * (d - dist) / (2 * K_FACTOR * R_EARTH)
@@ -301,10 +600,11 @@ def path_profile(a, b, model, rx_default):
             return None
         dbm = site_eirp(tx) - itm["loss_db"] + float(rxs.get("gain_dbi", rx_default.get("gain_dbi", 0))) \
             - float(rxs.get("loss_db", rx_default.get("loss_db", 0)))
-        thr = float(rxs.get("threshold_dbm", rx_default["threshold_dbm"]))
+        thr = float(rxs.get("threshold_dbm", rx_default["threshold_dbm"])) + noise_db
         return {"dbm": round(dbm, 1), "s": s_units(dbm), "uv": round(dbm_to_uv(dbm), 3),
                 "margin_db": round(dbm - thr, 1)}
 
+    noise_db = env.noise_penalty_db(freq, model.get("noise") or "none")
     step = max(1, npts // 800)  # keep the JSON light
     idx = np.unique(np.r_[np.arange(0, npts, step), npts - 1])
     return {
@@ -316,6 +616,7 @@ def path_profile(a, b, model, rx_default):
         "ground_a": round(float(elev[0]), 1), "ground_b": round(float(elev[-1]), 1),
         "loss_db": round(itm["loss_db"], 1), "fspl_db": round(itm["fspl_db"], 1),
         "excess_db": round(itm["loss_db"] - itm["fspl_db"], 1),
+        "clutter_a_db": round(ca, 1), "clutter_b_db": round(cb, 1), "noise_db": round(noise_db, 1),
         "mode": itm["mode_name"], "itm_warnings": itm["warnings"],
         "worst_fresnel": round(float(ratio[worst_i]), 2) if math.isfinite(ratio[worst_i]) else None,
         "worst_at_km": round(float(dist[worst_i]) / 1000, 2),

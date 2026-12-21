@@ -33,7 +33,7 @@ function setUnits(u) {
   const vals = [...document.querySelectorAll("input[data-u]")].map((el) => [el, inMetric(el)]);
   units = u; localStorage.setItem("propmap.units", u);
   vals.forEach(([el, v]) => setMetric(el, v));
-  unitLabels(); renderSites(); renderRadios();
+  unitLabels(); renderSites(); renderRadios(); radiusPicks(); coordHint();
   if (study) renderSummary();
   if (pf.data && !$("#drawer").hidden) { drawProfile(); profileStats(); }
 }
@@ -60,15 +60,85 @@ function status(msg, kind = "", ms = 0) {
 }
 
 // ---------------------------------------------------------------- map
-const map = L.map("map", { zoomControl: true, preferCanvas: true }).setView([39.5, -98], 4);
+const map = L.map("map", { zoomControl: true, preferCanvas: true, doubleClickZoom: false }).setView([39.5, -98], 4);
 const bases = {
   "Topographic": L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", { maxZoom: 17, attribution: "© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)" }),
   "Streets": L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap contributors" }),
   "Satellite": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Imagery © Esri, Maxar, Earthstar Geographics" }),
 };
 bases.Topographic.addTo(map);
-L.control.layers(bases, null, { position: "topright" }).addTo(map);
+// Range rings (solid / usable) for the selected station type x mode; toggled as overlays.
+const ringSolid = L.layerGroup().addTo(map);
+const ringUsable = L.layerGroup().addTo(map);
+// ---------------------------------------------------------------- Maidenhead grid
+function maidenhead(lat, lon, len = 6) {
+  let x = Math.min(Math.max(lon + 180, 0), 359.9999999), y = Math.min(Math.max(lat + 90, 0), 179.9999999);
+  let out = String.fromCharCode(65 + Math.floor(x / 20), 65 + Math.floor(y / 10));
+  x %= 20; y %= 10;
+  out += Math.floor(x / 2) + "" + Math.floor(y);
+  if (len >= 6) { x %= 2; y %= 1; out += String.fromCharCode(97 + Math.floor(x * 12), 97 + Math.floor(y * 24)); }
+  if (len >= 8) { x = (x * 12) % 1; y = (y * 24) % 1; out += Math.floor(x * 10) + "" + Math.floor(y * 10); }
+  return out;
+}
+// Centre of a 4, 6 or 8 character locator, or null.
+function fromMaidenhead(g) {
+  g = String(g || "").trim();
+  if (!/^[A-R]{2}[0-9]{2}([A-X]{2}([0-9]{2})?)?$/i.test(g)) return null;
+  g = g.toUpperCase();
+  let lon = (g.charCodeAt(0) - 65) * 20 - 180 + +g[2] * 2, lat = (g.charCodeAt(1) - 65) * 10 - 90 + +g[3];
+  let w = 2, h = 1;
+  if (g.length >= 6) { w = 2 / 24; h = 1 / 24; lon += (g.charCodeAt(4) - 65) * w; lat += (g.charCodeAt(5) - 65) * h; }
+  if (g.length >= 8) { w /= 10; h /= 10; lon += +g[6] * w; lat += +g[7] * h; }
+  return { lat: +(lat + h / 2).toFixed(6), lon: +(lon + w / 2).toFixed(6) };
+}
+const gridLayer = L.layerGroup();
+function drawGrid() {
+  gridLayer.clearLayers();
+  if (!map.hasLayer(gridLayer)) return;
+  const z = map.getZoom(), b = map.getBounds().pad(0.1);
+  const [w, h, len] = z >= 12 ? [2 / 24, 1 / 24, 6] : z >= 6 ? [2, 1, 4] : [20, 10, 2];
+  const s = Math.max(b.getSouth(), -90), n = Math.min(b.getNorth(), 90), we = Math.max(b.getWest(), -180), e = Math.min(b.getEast(), 180);
+  const x0 = Math.floor((we + 180) / w) * w - 180, y0 = Math.floor((s + 90) / h) * h - 90;
+  const style = { color: "#7a2bd6", weight: len === 6 ? 0.8 : 1.3, opacity: 0.7, interactive: false };
+  for (let x = x0; x <= e; x += w) L.polyline([[s, x], [n, x]], style).addTo(gridLayer);
+  for (let y = y0; y <= n; y += h) L.polyline([[y, we], [y, e]], style).addTo(gridLayer);
+  const cells = Math.ceil((e - x0) / w) * Math.ceil((n - y0) / h);
+  if (cells > 400) return;
+  for (let x = x0; x < e; x += w) for (let y = y0; y < n; y += h) {
+    const c = [y + h / 2, x + w / 2];
+    const lbl = len === 2 ? maidenhead(c[0], c[1], 4).slice(0, 2) : maidenhead(c[0], c[1], len);
+    L.marker(c, { interactive: false, keyboard: false, icon: L.divIcon({ className: "grid-label", html: lbl, iconSize: [60, 16], iconAnchor: [30, 8] }) }).addTo(gridLayer);
+  }
+}
+map.on("moveend zoomend overlayadd", drawGrid);
+const layersCtl = L.control.layers(bases, { "Solid range ring": ringSolid, "Usable range ring": ringUsable, "Grid squares (Maidenhead)": gridLayer }, { position: "topright" }).addTo(map);
+map.on("overlayadd overlayremove", syncRingChecks);
+function syncRingChecks() {
+  $("#ring-solid").checked = map.hasLayer(ringSolid);
+  $("#ring-usable").checked = map.hasLayer(ringUsable);
+}
 L.control.scale({ imperial: true }).addTo(map);
+// Extra view buttons under the +/- zoom control.
+const ViewControl = L.Control.extend({
+  options: { position: "topleft" },
+  onAdd() {
+    const bar = L.DomUtil.create("div", "leaflet-bar view-ctl");
+    const btn = (html, title, fn) => {
+      const a = L.DomUtil.create("a", "", bar);
+      a.href = "#"; a.innerHTML = html; a.title = title; a.setAttribute("role", "button"); a.setAttribute("aria-label", title);
+      L.DomEvent.on(a, "click", (e) => { L.DomEvent.stop(e); if (!a.classList.contains("leaflet-disabled")) fn(); });
+      L.DomEvent.disableClickPropagation(a);
+      return a;
+    };
+    btn("⤢", "Show all locations", () => {
+      if (sites.length) map.fitBounds(L.latLngBounds(sites.map((s) => [s.lat, s.lon])).pad(0.3), { maxZoom: 13 });
+    });
+    this.cov = btn("◎", "Zoom to coverage", () => study && map.fitBounds(study.bounds));
+    this.cov.classList.add("leaflet-disabled");
+    return bar;
+  },
+});
+const viewCtl = new ViewControl().addTo(map);
 map.attributionControl.addAttribution("Terrain: AWS Terrain Tiles (USGS 3DEP, SRTM, GMTED) · Model: NTIA ITM");
 
 let sites = [];
@@ -79,20 +149,33 @@ let tool = null;            // null | "add" | "profile"
 let pf = { a: null, b: null, line: null, pts: [], data: null };
 
 function setTool(t) {
+  const prev = tool;
   tool = tool === t ? null : t;
+  if (prev === "profile" && tool !== "profile" && pf.a && !pf.b) clearProfilePoints();   // half-placed path
+  if (prev === "area" && tool !== "area") clearAreaDraft();
   $("#btn-add").classList.toggle("active", tool === "add");
   $("#btn-profile").classList.toggle("active", tool === "profile");
+  $("#btn-spot").classList.toggle("active", tool === "area");
+  if (tool === "area") { status("Click one corner of the search area, then the opposite corner", "", 0); }
   $("#map").classList.toggle("picking", !!tool);
-  if (tool === "add") status("Click the map to pin a location", "", 0);
+  if (tool === "add") status("Click the map to pin a location (or just double-click the map any time)", "", 0);
   else if (tool === "profile") { clearProfilePoints(); status("Click the first end (click a pin or site to use it)", "", 0); }
   else status("");
 }
 $("#btn-add").onclick = () => setTool("add");
 $("#btn-profile").onclick = () => setTool("profile");
 
+// Double-click empty map = drop a pin (double-click zoom is off; wheel, +/- and shift-drag still zoom).
+map.on("dblclick", (e) => {
+  if (tool === "profile") return;
+  if (tool) setTool(null);
+  openEditor({ lat: +e.latlng.lat.toFixed(6), lon: +e.latlng.lng.toFixed(6) });
+});
+
 map.on("click", (e) => {
   if (tool === "add") { setTool(null); openEditor({ lat: +e.latlng.lat.toFixed(6), lon: +e.latlng.lng.toFixed(6) }); }
   else if (tool === "profile") profileClick({ lat: e.latlng.lat, lon: e.latlng.lng });
+  else if (tool === "area") areaClick(e.latlng);
 });
 
 // ---------------------------------------------------------------- locations + radios
@@ -102,7 +185,27 @@ const radioOf = (s) => (s.radio_id && radios.find((r) => r.id === s.radio_id)) |
 // Location + its radio profile -> the transmitter parameters the server needs.
 function effSite(s) {
   const r = radioOf(s);
-  return r ? { ...s, power_w: r.power_w, gain_dbi: r.gain_dbi, loss_db: r.loss_db, freq_mhz: r.freq_mhz } : { ...s };
+  const e = r ? { ...s, power_w: r.power_w, gain_dbi: r.gain_dbi, loss_db: r.loss_db, freq_mhz: r.freq_mhz } : { ...s };
+  if (r && num(r.bw)) { e.bw = r.bw; e.fb = r.fb; }      // directional antenna from the profile; azimuth stays per location
+  delete e.duplex; delete e.rx_site;
+  if (r?.kind === "repeater") {
+    e.duplex = true;
+    e.input_mhz = num(r.input_mhz) ?? repeaterPlan(r.freq_mhz)?.input ?? r.freq_mhz;
+    e.duplexer_db = num(r.duplexer_db, 0);
+    const rs = s.rx_site_id && s.rx_site_id !== s.id && sites.find((x) => x.id === s.rx_site_id);
+    if (rs) {
+      const rr = radioOf(rs);
+      e.rx_site = { name: rs.name, lat: rs.lat, lon: rs.lon, height_m: rs.height_m,
+        gain_dbi: rr ? rr.gain_dbi : rs.gain_dbi ?? 0, loss_db: rr ? rr.loss_db : rs.loss_db ?? 0,
+        az: rs.az, bw: rr && num(rr.bw) ? rr.bw : rs.bw, fb: rr && num(rr.bw) ? rr.fb : rs.fb };
+    }
+  }
+  return e;
+}
+function repeaterText(e) {
+  if (!e.duplex) return "";
+  const o = offsetLabel(e.input_mhz - e.freq_mhz);
+  return `repeater ${o}` + (e.rx_site ? ` · RX at ${e.rx_site.name}` : e.duplexer_db ? ` · duplexer ${e.duplexer_db} dB` : "");
 }
 const fmtMHz = (f) => (f == null || f === "" ? null : `${String(+(+f).toFixed(4))} MHz`);
 const eirpText = (p, g, l) => {
@@ -114,6 +217,7 @@ const eirpText = (p, g, l) => {
 async function loadAll(fit = false) {
   [sites, radios] = await Promise.all([api("GET", "/api/sites"), api("GET", "/api/radios")]);
   renderSites(); renderRadios();
+  if ($("#tab-links").classList.contains("on")) linkSets();
   if (fit && sites.length) map.fitBounds(L.latLngBounds(sites.map((s) => [s.lat, s.lon])).pad(0.6), { maxZoom: 11 });
 }
 
@@ -124,17 +228,20 @@ function siteMeta(s) {
   else if (e.power_w) bits.push(`${e.power_w} W`);
   bits.push(fmtLen(s.height_m));
   if (!r && e.freq_mhz) bits.push(fmtMHz(e.freq_mhz));
-  if (num(s.bw)) bits.push(`${s.az ?? 0}°/${s.bw}°`);
+  if (num(e.bw)) bits.push(`${s.az ?? 0}°/${e.bw}°`);
+  if (e.duplex) bits.push(repeaterText(e));
+  bits.push(maidenhead(s.lat, s.lon));
   return bits.join(" · ");
 }
 
 function renderSites() {
   const el = $("#site-list");
-  if (!sites.length) { el.innerHTML = `<div class="empty">No locations yet.<br>Use <b>＋ Pin</b> and click the map, or import a CSV.</div>`; }
+  if (!sites.length) { el.innerHTML = `<div class="empty">No locations yet.<br>Double-click the map (or use <b>＋ Pin</b>), or import a CSV.</div>`; }
   else {
     const groups = {};
-    sites.forEach((s) => (groups[s.group || "Ungrouped"] ||= []).push(s));
-    el.innerHTML = Object.entries(groups).map(([g, list]) => `
+    const az = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+    [...sites].sort((a, b) => az(a.name, b.name)).forEach((s) => (groups[s.group || "Ungrouped"] ||= []).push(s));
+    el.innerHTML = Object.entries(groups).sort(([a], [b]) => (a === "Ungrouped") - (b === "Ungrouped") || az(a, b)).map(([g, list]) => `
       <div class="group-h"><input type="checkbox" title="Transmit from every location in this group" data-group="${esc(g)}" ${list.every(isTx) ? "checked" : ""}> ${esc(g)}</div>
       ${list.map((s) => `
         <div class="site" data-id="${esc(s.id)}">
@@ -178,12 +285,14 @@ function drawMarkers() {
     m.bindTooltip(s.name, { direction: "top", offset: [0, isTx(s) ? -10 : -28] });
     m.bindPopup(() => {
       const d = document.createElement("div");
-      d.innerHTML = `<b>${esc(s.name)}</b>${s.notes ? `<br><i>${esc(s.notes)}</i>` : ""}<br><span class="meta">${esc(siteMeta(s))}</span><br>${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}
-        <div class="popup-actions"><button class="small" data-a="edit">Edit</button><button class="small" data-a="pf">Profile from here</button></div>`;
+      d.innerHTML = `<b>${esc(s.name)}</b>${s.notes ? `<br><i>${esc(s.notes)}</i>` : ""}<br><span class="meta">${esc(siteMeta(s))}</span><br>${s.lat.toFixed(5)}, ${s.lon.toFixed(5)} · ${maidenhead(s.lat, s.lon)}
+        <div class="popup-actions"><button class="small" data-a="edit">Edit</button><button class="small" data-a="pf">Profile from here</button><button class="small" data-a="cov">Run coverage</button></div>`;
+      d.querySelector('[data-a="cov"]').onclick = () => { m.closePopup(); runCoverage([s]); };
       d.querySelector('[data-a="edit"]').onclick = () => { m.closePopup(); openEditor(s); };
       d.querySelector('[data-a="pf"]').onclick = () => { m.closePopup(); setTool("profile"); profileClick({ lat: s.lat, lon: s.lon }, s); };
       return d;
     }, { offset: [0, isTx(s) ? 0 : -22] });
+    m.on("dblclick", (e) => { L.DomEvent.stop(e); if (tool !== "profile") { m.closePopup(); openEditor(s); } });
     m.on("click", () => { if (tool === "profile") { m.closePopup(); profileClick({ lat: s.lat, lon: s.lon }, s); } });
     m.on("dragend", async () => {
       const ll = m.getLatLng(); s.lat = +ll.lat.toFixed(6); s.lon = +ll.lng.toFixed(6);
@@ -193,13 +302,25 @@ function drawMarkers() {
   }
 }
 
+function radioRow(r) {
+  return `<div class="radio" data-id="${esc(r.id)}"><div class="grow"><div class="nm">${esc(r.name)}</div>
+    <div class="meta">${esc(fmtMHz(r.freq_mhz))} · ${esc(r.power_w)} W · ${esc(r.gain_dbi ?? 0)} dBi · ${esc(r.loss_db ?? 0)} dB loss</div></div></div>`;
+}
+let templatesOpen = null;
 function renderRadios() {
   const el = $("#radio-list");
-  el.innerHTML = radios.length ? radios.map((r) => `
-    <div class="radio" data-id="${esc(r.id)}"><div class="grow"><div class="nm">${esc(r.name)}</div>
-      <div class="meta">${esc(fmtMHz(r.freq_mhz))} · ${esc(r.power_w)} W · ${esc(r.gain_dbi ?? 0)} dBi · ${esc(r.loss_db ?? 0)} dB loss</div></div></div>`).join("")
-    : `<div class="empty">No radio profiles.</div>`;
+  const mine = radios.filter((r) => !r.template), tpl = radios.filter((r) => r.template);
+  if (templatesOpen === null) templatesOpen = !mine.length;
+  el.innerHTML = (mine.length ? mine.map(radioRow).join("") : `<div class="empty small-empty">No radios of your own yet. Start from a template below, or use <b>＋ Radio</b>.</div>`) +
+    `<details class="templates" ${templatesOpen ? "open" : ""}><summary>Templates (${tpl.length}) <span class="meta">starting points; saving one makes your own copy</span></summary>
+      ${tpl.map(radioRow).join("")}
+      <div class="row gap"><button class="small" id="btn-restore-tpl">Restore missing templates</button></div></details>`;
+  el.querySelector("details").addEventListener("toggle", (e) => (templatesOpen = e.target.open));
   el.querySelectorAll(".radio").forEach((row) => (row.onclick = () => openRadioEditor(radios.find((r) => r.id === row.dataset.id))));
+  $("#btn-restore-tpl").onclick = async () => {
+    const r = await api("POST", "/api/radios/templates/restore");
+    await loadAll(); status(r.restored ? `Restored ${r.restored} template(s)` : "All templates are present", "", 3000);
+  };
 }
 
 // ---------------------------------------------------------------- location editor
@@ -207,7 +328,11 @@ const form = $("#site-form");
 let editing = null;
 const edBandSync = bindBandPicker($("#ed-band"), form.elements.freq_mhz, { allowBlank: true });
 function fillRadioSelect(sel) {
-  sel.innerHTML = `<option value="">Custom (enter below)</option>` + radios.map((r) => `<option value="${esc(r.id)}">${esc(r.name)} — ${esc(fmtMHz(r.freq_mhz))}, ${esc(r.power_w)} W</option>`).join("");
+  const opt = (r) => `<option value="${esc(r.id)}">${esc(r.name)} — ${esc(fmtMHz(r.freq_mhz))}, ${esc(r.power_w)} W</option>`;
+  const mine = radios.filter((r) => !r.template), tpl = radios.filter((r) => r.template);
+  sel.innerHTML = `<option value="">Custom (enter below)</option>` +
+    (mine.length ? `<optgroup label="My radios">${mine.map(opt).join("")}</optgroup>` : "") +
+    (tpl.length ? `<optgroup label="Templates">${tpl.map(opt).join("")}</optgroup>` : "");
 }
 function openEditor(s) {
   editing = s;
@@ -233,20 +358,46 @@ async function fetchGround() {
   const lat = num(form.elements.lat.value), lon = num(form.elements.lon.value);
   $("#ed-ground").textContent = "…";
   if (lat == null || lon == null) return;
+  if (document.activeElement !== $("#ed-grid")) $("#ed-grid").value = maidenhead(lat, lon);
   try { const r = await api("GET", `/api/elevation?lat=${lat}&lon=${lon}`); $("#ed-ground").textContent = `${both(r.elevation_m)} ASL`; }
   catch { $("#ed-ground").textContent = "unavailable"; }
 }
 function updateEditorInfo() {
   const r = radios.find((x) => x.id === form.elements.radio_id.value);
   $("#ed-custom").hidden = !!r;
-  $("#ed-radio-info").textContent = r ? `${fmtMHz(r.freq_mhz)} · ${r.power_w} W · ${r.gain_dbi ?? 0} dBi · ${r.loss_db ?? 0} dB feedline (edit the profile under Radio profiles)` : "";
+  const rpt = r?.kind === "repeater";
+  $("#ed-rx-l").hidden = !rpt;
+  $("#ed-rx-note").hidden = !rpt;
+  if (rpt) {
+    const sel = form.elements.rx_site_id, cur = sel.value || editing?.rx_site_id || "";
+    sel.innerHTML = `<option value="">Same site (duplexer, ${esc(num(r.duplexer_db, 0))} dB per path)</option>` +
+      [...sites].filter((x) => x.id !== editing?.id).sort((a, b) => a.name.localeCompare(b.name))
+        .map((x) => `<option value="${esc(x.id)}">Split site: receive at ${esc(x.name)} (${esc(fmtLen(x.height_m))})</option>`).join("");
+    sel.value = cur; if (sel.value !== cur) sel.value = "";
+    $("#ed-rx-note").textContent = sel.value
+      ? "Talk-in is computed to that location's antenna (its height, gain and feedline loss), at the input frequency. No duplexer loss is applied."
+      : `Talk-in is computed back to this site at ${fmtMHz(num(r.input_mhz) ?? repeaterPlan(r.freq_mhz)?.input ?? r.freq_mhz)}, with the duplexer loss on both transmit and receive.`;
+  }
+  $("#ed-radio-info").textContent = r ? `${fmtMHz(r.freq_mhz)} · ${r.power_w} W · ${r.gain_dbi ?? 0} dBi · ${r.loss_db ?? 0} dB feedline (edit it under My radios)` : "";
   $("#ed-erp").textContent = r ? eirpText(r.power_w, r.gain_dbi, r.loss_db)
     : eirpText(num(form.elements.power_w.value, 0), num(form.elements.gain_dbi.value, 0), num(form.elements.loss_db.value, 0));
 }
 form.addEventListener("input", (e) => { if (["power_w", "gain_dbi", "loss_db"].includes(e.target.name)) updateEditorInfo(); });
 form.elements.radio_id.addEventListener("change", updateEditorInfo);
+form.elements.rx_site_id.addEventListener("change", updateEditorInfo);
 form.elements.lat.addEventListener("change", fetchGround);
 form.elements.lon.addEventListener("change", fetchGround);
+for (const f of ["lat", "lon"]) form.elements[f].addEventListener("input", () => {
+  const lat = num(form.elements.lat.value), lon = num(form.elements.lon.value);
+  if (lat != null && lon != null) $("#ed-grid").value = maidenhead(lat, lon);
+});
+$("#ed-grid").addEventListener("input", () => {
+  const c = fromMaidenhead($("#ed-grid").value);
+  $("#ed-grid").classList.toggle("bad-input", !!$("#ed-grid").value.trim() && !c);
+  if (!c) return;
+  form.elements.lat.value = c.lat; form.elements.lon.value = c.lon;
+});
+$("#ed-grid").addEventListener("change", () => { if (fromMaidenhead($("#ed-grid").value)) fetchGround(); });
 $("#ed-cancel").onclick = () => ($("#editor").hidden = true);
 $("#editor").addEventListener("mousedown", (e) => { if (e.target.id === "editor") $("#editor").hidden = true; });
 $("#ed-delete").onclick = async () => {
@@ -271,15 +422,72 @@ let editingRadio = null;
 const rdBandSync = bindBandPicker($("#rd-band"), rform.elements.freq_mhz);
 function openRadioEditor(r) {
   editingRadio = r || {};
-  $("#rd-title").textContent = r ? `Edit ${r.name}` : "New radio profile";
+  const tpl = !!r?.template;
+  $("#rd-title").textContent = tpl ? `Template: ${r.name}` : r ? `Edit ${r.name}` : "New radio profile";
+  $("#rd-tpl-note").hidden = !tpl;
+  $("#rd-save").textContent = tpl ? "Save as my radio" : "Save";
+  $("#rd-delete").textContent = tpl ? "Remove template" : "Delete";
   $("#rd-delete").style.visibility = r ? "visible" : "hidden";
-  const d = { name: "", freq_mhz: num($("#m-freq").value, 146.52), power_w: 50, gain_dbi: 0, loss_db: 0, ...editingRadio };
+  const d = { name: "", kind: "station", antenna: "custom", freq_mhz: num($("#m-freq").value, 146.52), power_w: 50, gain_dbi: 0, loss_db: 0, duplexer: "cavity", ...editingRadio };
+  rform.elements.antenna.innerHTML = Object.entries(ANTENNAS).map(([k, a]) => `<option value="${k}">${esc(a.label)}${a.gain != null ? ` · ${a.gain} dBi` : ""}${a.bw ? `, ${a.bw}° beam` : ""}</option>`).join("");
+  rform.elements.duplexer.innerHTML = Object.entries(DUPLEXERS).map(([k, x]) => `<option value="${k}">${esc(x.label)}</option>`).join("");
   for (const el of rform.elements) if (el.name) el.value = d[el.name] ?? "";
-  rdBandSync(); radioInfo();
+  if (!rform.elements.antenna.value) rform.elements.antenna.value = "custom";
+  if (!rform.elements.duplexer.value) rform.elements.duplexer.value = "cavity";
+  rdBandSync(); radioKindSync(false); radioInfo();
   $("#radio-editor").hidden = false; rform.elements.name.focus();
 }
-const radioInfo = () => ($("#rd-erp").textContent = eirpText(num(rform.elements.power_w.value, 0), num(rform.elements.gain_dbi.value, 0), num(rform.elements.loss_db.value, 0)));
+const radioInfo = () => {
+  const dup = rform.elements.kind.value === "repeater" ? num(rform.elements.duplexer_db.value, 0) : 0;
+  $("#rd-erp").textContent = eirpText(num(rform.elements.power_w.value, 0), num(rform.elements.gain_dbi.value, 0), num(rform.elements.loss_db.value, 0) + dup)
+    + (dup ? `  (after ${dup} dB duplexer)` : "");
+};
 rform.addEventListener("input", radioInfo);
+// Repeater fields: input frequency from the band's standard offset, duplexer loss from the band's typical figure.
+function radioKindSync(userChange) {
+  const f = rform.elements, rpt = f.kind.value === "repeater";
+  $("#rd-rpt").hidden = !rpt;
+  $("#rd-freq-l").firstChild.textContent = rpt ? "Output / transmit (MHz)" : "Frequency (MHz)";
+  const ant = ANTENNAS[f.antenna.value] || ANTENNAS.custom;
+  const dir = !!ant.bw || num(f.bw.value) != null;
+  document.querySelectorAll(".rd-dir").forEach((x) => (x.hidden = !dir));
+  $("#rd-ant-note").textContent = (ant.note || "") + (dir ? " Point it with each location's azimuth." : "");
+  if (!rpt) { $("#rd-rpt-note").textContent = ""; return; }
+  const plan = repeaterPlan(f.freq_mhz.value);
+  if (plan && (userChange || num(f.input_mhz.value) == null)) f.input_mhz.value = plan.input;
+  const dx = DUPLEXERS[f.duplexer.value];
+  if (dx?.db && (userChange || num(f.duplexer_db.value) == null)) f.duplexer_db.value = dx.db(plan);
+  f.duplexer_db.readOnly = !!dx?.db;
+  const off = num(f.input_mhz.value) != null ? +(num(f.input_mhz.value) - num(f.freq_mhz.value, 0)).toFixed(4) : null;
+  const alts = plan?.alts || [];
+  $("#rd-offset").innerHTML = alts.map((a) => `<option value="${a}">${offsetLabel(a)}${a === plan.offset ? " (standard)" : ""}</option>`).join("") +
+    (off != null && !alts.includes(off) ? `<option value="${off}">${offsetLabel(off)} (custom)</option>` : "") +
+    `<option value="custom">Custom: type the input frequency</option>`;
+  $("#rd-offset").value = off != null ? String(off) : "custom";
+  $("#rd-rpt-note").textContent = plan ? `${plan.band}: ${plan.note} Typical cavity duplexer ≈ ${plan.cavity} dB per path; use your unit's spec sheet if you have it.`
+    : "No standard repeater sub-band at this frequency: enter the input frequency.";
+}
+rform.elements.kind.addEventListener("change", () => radioKindSync(true));
+rform.elements.duplexer.addEventListener("change", () => { radioKindSync(true); radioInfo(); });
+rform.elements.freq_mhz.addEventListener("change", () => { radioKindSync(true); radioInfo(); });
+$("#rd-band").addEventListener("change", () => { radioKindSync(true); radioInfo(); });
+rform.elements.input_mhz.addEventListener("input", () => radioKindSync(false));
+$("#rd-offset").addEventListener("change", () => {
+  const v = $("#rd-offset").value;
+  if (v === "custom") { rform.elements.input_mhz.focus(); rform.elements.input_mhz.select(); return; }
+  rform.elements.input_mhz.value = +(num(rform.elements.freq_mhz.value, 0) + +v).toFixed(4);
+  radioKindSync(false);
+});
+rform.elements.antenna.addEventListener("change", () => {
+  const a = ANTENNAS[rform.elements.antenna.value];
+  if (a?.gain != null) rform.elements.gain_dbi.value = a.gain;
+  if (a) { rform.elements.bw.value = a.bw ?? ""; rform.elements.fb.value = a.fb ?? ""; }
+  radioKindSync(false); radioInfo();
+});
+rform.elements.gain_dbi.addEventListener("input", () => {
+  const a = ANTENNAS[rform.elements.antenna.value];
+  if (a?.gain != null && num(rform.elements.gain_dbi.value) !== a.gain) rform.elements.antenna.value = "custom";
+});
 $("#btn-add-radio").onclick = () => openRadioEditor(null);
 $("#rd-cancel").onclick = () => ($("#radio-editor").hidden = true);
 $("#radio-editor").addEventListener("mousedown", (e) => { if (e.target.id === "radio-editor") $("#radio-editor").hidden = true; });
@@ -294,10 +502,16 @@ $("#rd-delete").onclick = async () => {
 };
 rform.onsubmit = async (e) => {
   e.preventDefault();
-  const doc = { ...editingRadio };
+  // Saving a template makes the user's own copy; the template itself is left alone.
+  const doc = editingRadio.template ? {} : { ...editingRadio };
   for (const el of rform.elements) if (el.name) doc[el.name] = el.type === "number" ? num(el.value) : el.value.trim();
+  doc.template = false;
+  if (doc.kind !== "repeater") { delete doc.input_mhz; delete doc.duplexer; delete doc.duplexer_db; }
   if (!(doc.freq_mhz >= 20 && doc.freq_mhz <= 20000)) { status("Frequency must be 20 MHz – 20 GHz (Longley-Rice range)", "err", 5000); return; }
-  try { await api("PUT", "/api/radios", doc); $("#radio-editor").hidden = true; await loadAll(); }
+  try {
+    await api("PUT", "/api/radios", doc); $("#radio-editor").hidden = true; await loadAll();
+    if (editingRadio.template) status(`Saved "${doc.name}" to My radios`, "", 3000);
+  }
   catch (err) { status(err.message, "err", 5000); }
 };
 
@@ -311,26 +525,28 @@ const csvCell = (v) => { v = v == null ? "" : String(v); return /[",\n\r]/.test(
 $("#btn-export-csv").onclick = () => {
   const lenCol = imp() ? "height_ft" : "height_m", radCol = imp() ? "radius_mi" : "radius_km";
   const cols = ["name", "group", "lat", "lon", lenCol, "transmit", "radio", "power_w", "freq_mhz", "gain_dbi", "loss_db",
-    "azimuth", "beamwidth", "front_back_db", radCol, "color", "notes"];
+    "azimuth", "beamwidth", "front_back_db", radCol, "color", "notes", "grid"];
   const r1 = (v, k) => (v == null || v === "" ? "" : +(+v * k).toFixed(2));
   const rows = sites.map((s) => {
     const e = effSite(s);
     return [s.name, s.group, s.lat, s.lon, r1(s.height_m, imp() ? FT : 1), isTx(s) ? "yes" : "no", radioOf(s)?.name ?? "",
-      e.power_w, e.freq_mhz, e.gain_dbi, e.loss_db, s.az, s.bw, s.fb, r1(s.radius_km, imp() ? MI : 1), s.color, s.notes];
+      e.power_w, e.freq_mhz, e.gain_dbi, e.loss_db, s.az, s.bw, s.fb, r1(s.radius_km, imp() ? MI : 1), s.color, s.notes, maidenhead(s.lat, s.lon)];
   });
   download("propmap-locations.csv", [cols, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n", "text/csv");
 };
 $("#btn-export-json").onclick = () =>
-  download("propmap-backup.json", JSON.stringify({ format: "propmap/1", sites, radios, settings: readSettings() }, null, 2), "application/json");
+  download("propmap-backup.json", JSON.stringify({ format: "propmap/1", sites, radios: radios.filter((r) => !r.template), settings: readSettings() }, null, 2), "application/json");
 
 function parseCSV(text) {
   const rows = []; let row = [], cell = "", q = false;
   text = text.replace(/^\uFEFF/, "");
+  const first = text.split(/\r?\n/, 1)[0];
+  const sep = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ";" : ",";   // Radio Mobile uses ;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
     else if (c === '"') q = true;
-    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === sep) { row.push(cell); cell = ""; }
     else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
     else cell += c;
   }
@@ -340,7 +556,7 @@ function parseCSV(text) {
 
 const COL_ALIASES = {
   name: ["name", "site", "location", "label", "callsign", "call"], group: ["group", "category", "folder"],
-  lat: ["lat", "latitude"], lon: ["lon", "lng", "long", "longitude"],
+  lat: ["lat", "latitude"], lon: ["lon", "lng", "long", "longitude"], grid: ["grid", "grid_square", "gridsquare", "locator", "maidenhead", "qth_locator"],
   height_ft: ["height_ft", "antenna_height_ft", "agl_ft", "height_agl_ft"], height_m: ["height_m", "antenna_height_m", "agl_m", "height_agl_m"],
   height: ["height", "antenna_height", "agl"],
   transmit: ["transmit", "tx", "enabled", "active"], radio: ["radio", "radio_profile", "profile"],
@@ -351,17 +567,26 @@ const COL_ALIASES = {
 };
 const normKey = (k) => k.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
 
+// Radio Mobile "unit list": no header; name;lat;lon;antenna height m;ground m;;;grid;UTM;map ref
+function fromRadioMobile(rows) {
+  const isNum = (v) => v != null && v.trim() !== "" && !isNaN(+v);
+  if (!rows.length || !rows.every((r) => r.length >= 3 && isNum(r[1]) && isNum(r[2]))) return null;
+  return [["name", "lat", "lon", "height_m"], ...rows.map((r) => [r[0], r[1], r[2], isNum(r[3]) ? r[3] : ""])];
+}
+
 async function importCSV(text) {
-  const rows = parseCSV(text);
+  let rows = parseCSV(text);
+  rows = fromRadioMobile(rows) || rows;
   if (rows.length < 2) throw new Error("no data rows");
   const head = rows[0].map(normKey), idx = {};
   for (const [field, names] of Object.entries(COL_ALIASES)) { const i = head.findIndex((h) => names.includes(h)); if (i >= 0) idx[field] = i; }
-  if (idx.name == null || idx.lat == null || idx.lon == null) throw new Error("CSV needs name, lat and lon columns");
+  if (idx.name == null || ((idx.lat == null || idx.lon == null) && idx.grid == null)) throw new Error("CSV needs name plus lat and lon (or a grid square) columns");
   const truthy = (v) => /^(1|y|yes|true|x|on|tx)$/i.test(v.trim());
   let added = 0, updated = 0; const skipped = [];
   for (let n = 1; n < rows.length; n++) {
     const r = rows[n], get = (f) => (idx[f] == null ? "" : (r[idx[f]] ?? "").trim()), g = (f) => num(get(f));
-    const name = get("name"), lat = g("lat"), lon = g("lon");
+    const name = get("name"), gc = fromMaidenhead(get("grid"));
+    const lat = g("lat") ?? gc?.lat, lon = g("lon") ?? gc?.lon;
     if (!name || lat == null || lon == null || Math.abs(lat) > 90 || Math.abs(lon) > 180) { skipped.push(n + 1); continue; }
     const old = sites.find((s) => s.name.toLowerCase() === name.toLowerCase());
     const doc = { ...(old || {}), name, lat, lon };
@@ -370,7 +595,8 @@ async function importCSV(text) {
     if (h != null) doc.height_m = +h.toFixed(2); else if (doc.height_m == null) doc.height_m = 10;
     const rad = g("radius_mi") != null ? g("radius_mi") / MI : g("radius_km");
     if (rad != null) doc.radius_km = rad;
-    const radio = get("radio") && radios.find((x) => x.name.toLowerCase() === get("radio").toLowerCase());
+    const rn = get("radio").toLowerCase();
+    const radio = rn && ([...radios].sort((a, b) => !!a.template - !!b.template).find((x) => x.name.toLowerCase() === rn));
     if (radio) doc.radio_id = radio.id;
     else if (idx.radio != null || g("power_w") != null || g("freq_mhz") != null) doc.radio_id = "";
     for (const f of ["power_w", "freq_mhz", "gain_dbi", "loss_db", "az", "bw", "fb"]) if (idx[f] != null) doc[f] = g(f);
@@ -408,17 +634,125 @@ $("#file-import").onchange = async (e) => {
 
 // ---------------------------------------------------------------- settings
 const mBandSync = bindBandPicker($("#m-band"), $("#m-freq"));
+
+// ---- station types (handheld / mobile / base): stored metric, shown in display units
+// Two families of "users": voice/packet radios, and data (AREDN / microwave / Wi-Fi) stations.
+const USER_SETS = {
+  voice: {
+    classes: {
+      handheld: { name: "Handheld", power_w: 5, gain_dbi: -2, height_m: 1.524 },
+      mobile: { name: "Mobile", power_w: 50, gain_dbi: 2, height_m: 1.524 },
+      base: { name: "Base", power_w: 50, gain_dbi: 4, height_m: 9.144 },
+    },
+    modes: [
+      { key: "fm", name: "FM voice", required_dbm: -113, direction: "two-way", note: "Clean, low-noise FM (about 20 dB SINAD). Readable but noisy down to about -119 dBm." },
+      { key: "digital", name: "Digital voice", required_dbm: -117, direction: "two-way", note: "DMR, P25, D-STAR, YSF, M17: clear to about 1% bit errors, then drops out abruptly." },
+      { key: "aprs", name: "APRS 1200", required_dbm: -110, direction: "two-way", note: "Your beacon must reach a digipeater or igate, and its packets must reach you; needs clean audio." },
+      { key: "pkt1200", name: "Packet 1200", required_dbm: -110, direction: "two-way", note: "Connected mode (BBS, Winlink): both ends must decode; retries slow it near the edge." },
+      { key: "pkt9600", name: "Packet 9600", required_dbm: -104, direction: "two-way", note: "About 6 dB more than 1200 baud, and a flat audio path (data port)." },
+    ],
+  },
+  data: {
+    classes: {
+      dish: { name: "Dish", power_w: 0.4, gain_dbi: 25, height_m: 9.144 },
+      panel: { name: "Panel", power_w: 0.4, gain_dbi: 16, height_m: 6.096 },
+      omni: { name: "Omni", power_w: 0.4, gain_dbi: 12, height_m: 9.144 },
+      wifi: { name: "Wi-Fi device", power_w: 0.1, gain_dbi: 0, height_m: 1.524 },
+    },
+    modes: [
+      { key: "mcs0", name: "MCS0 · BPSK (link up)", required_dbm: -92, direction: "two-way", note: "Lowest rate, about 3 Mbps per stream at 10 MHz: the link stays up but is slow." },
+      { key: "mcs2", name: "MCS2 · QPSK", required_dbm: -88, direction: "two-way", note: "About 10 Mbps per stream at 10 MHz: fine for voice/video calls and messaging." },
+      { key: "mcs4", name: "MCS4 · 16-QAM", required_dbm: -82, direction: "two-way", note: "About 20 Mbps per stream at 10 MHz: comfortable for cameras and file transfer." },
+      { key: "mcs7", name: "MCS7 · 64-QAM (full rate)", required_dbm: -74, direction: "two-way", note: "About 33 Mbps per stream at 10 MHz: full speed; needs a strong, clean path." },
+    ],
+  },
+};
+let family = "voice";
+let CLASS_DEFAULTS = USER_SETS.voice.classes;
+const userState = { voice: null, data: null };
+function buildUserTables() {
+  $("#stations-body").innerHTML = Object.entries(CLASS_DEFAULTS).map(([k, d]) => `<tr data-k="${k}"><th>${esc(d.name)}</th>
+    <td><input data-f="power_w" type="number" step="any"></td><td><input data-f="gain_dbi" type="number" step="any"></td>
+    <td><input data-f="height_m" data-u="len" type="number" step="any"></td></tr>`).join("");
+  $("#modes-body").innerHTML = MODE_DEFAULTS.map((m) => `<tr data-m="${m.key}" title="${esc(m.note)}"><td>${esc(m.name)}</td>
+    <td><input data-f="required_dbm" type="number" step="any"></td>
+    <td><select data-f="direction"><option value="two-way">Both ways</option><option value="up">You → site</option><option value="down">Site → you</option></select></td></tr>`).join("");
+}
+// Switch the Users tables between voice and data, keeping each family's edits.
+function setFamily(f, save = true) {
+  if (f === family && $("#stations-body").children.length) return;
+  if (save && $("#stations-body").children.length) userState[family] = { classes: readClasses(), modes: readModes() };
+  family = f; CLASS_DEFAULTS = USER_SETS[f].classes; MODE_DEFAULTS = USER_SETS[f].modes;
+  buildUserTables();
+  applyClasses(userState[f]?.classes); applyModes(userState[f]?.modes);
+}
+const clsInput = (k, f) => $(`table.stations tr[data-k="${k}"] input[data-f="${f}"]`);
+function readClasses() {
+  return Object.entries(CLASS_DEFAULTS).map(([key, d]) => ({
+    key, name: d.name,
+    power_w: num(clsInput(key, "power_w").value, d.power_w),
+    gain_dbi: num(clsInput(key, "gain_dbi").value, d.gain_dbi),
+    height_m: inMetric(clsInput(key, "height_m")) ?? d.height_m,
+  }));
+}
+function applyClasses(list) {
+  for (const [key, d] of Object.entries(CLASS_DEFAULTS)) {
+    const c = (list || []).find((x) => x.key === key) || d;
+    clsInput(key, "power_w").value = c.power_w ?? d.power_w;
+    clsInput(key, "gain_dbi").value = c.gain_dbi ?? d.gain_dbi;
+    setMetric(clsInput(key, "height_m"), c.height_m ?? d.height_m);
+  }
+}
+// ---- modes: what each needs and which way it must work
+let MODE_DEFAULTS = USER_SETS.voice.modes;
+buildUserTables();
+const modeInput = (k, f) => $(`#modes-body tr[data-m="${k}"] [data-f="${f}"]`);
+function readModes() {
+  return MODE_DEFAULTS.map((d) => ({ ...d, required_dbm: num(modeInput(d.key, "required_dbm").value, d.required_dbm), direction: modeInput(d.key, "direction").value }));
+}
+function applyModes(list) {
+  for (const d of MODE_DEFAULTS) {
+    const m = (list || []).find((x) => x.key === d.key) || d;
+    modeInput(d.key, "required_dbm").value = m.required_dbm ?? d.required_dbm;
+    modeInput(d.key, "direction").value = m.direction || d.direction;
+  }
+}
+
+// Band tip + legal power cap for the network frequency. Moving to a capped band
+// caps the station powers; moving off it restores any power the cap had set.
+let lastCap = null;
+function bandInfo(userChange) {
+  const i = bandFor(num($("#m-freq").value, NaN));
+  const b = i >= 0 ? BANDS[i] : null;
+  let tip = b?.tip || "";
+  if (b?.max) tip += ` Station powers are capped at ${b.max} W on this band.`;
+  if (userChange) {
+    for (const [key, d] of family === "voice" ? Object.entries(CLASS_DEFAULTS) : []) {
+      const el = clsInput(key, "power_w");
+      const cur = num(el.value, d.power_w), cap = b?.max ?? Infinity;
+      // Untouched (still what the previous band set): take this band's default; edited: only cap it.
+      el.value = cur === Math.min(d.power_w, lastCap ?? Infinity) ? Math.min(d.power_w, cap) : Math.min(cur, cap);
+    }
+  }
+  lastCap = b?.max || null;
+  $("#band-tip").textContent = tip.trim();
+}
+$("#m-freq").addEventListener("change", () => bandInfo(true));
 function readSettings() {
   const [eps, sig] = $("#m-ground").value.split(",").map(Number);
   return {
     model: { freq_mhz: num($("#m-freq").value, 146), climate: +$("#m-climate").value, n0: num($("#m-n0").value, 301), pol: +$("#m-pol").value,
       epsilon: eps, sigma: sig, mdvar: +$("#m-mdvar").value, time: num($("#m-time").value, 50), location: num($("#m-loc").value, 50),
-      situation: num($("#m-sit").value, 50) },
+      situation: num($("#m-sit").value, 50), clutter: $("#m-clutter").value, noise: $("#m-noise").value, study_type: $("#s-type").value,
+      coord_service_dbu: num($("#c-svc").value, 39), coord_interference_dbu: num($("#c-int").value, 19), coord_height_m: inMetric($("#c-h")) ?? 9.144 },
     rx: { height_m: inMetric($("#r-height")) ?? 1.524, gain_dbi: num($("#r-gain").value, 0), loss_db: num($("#r-loss").value, 0),
       threshold_dbm: num($("#r-thr").value, -110) },
     radius_km: inMetric($("#s-radius")) ?? 40.234,
     resolution_m: num($("#s-res").value),
     ground: $("#m-ground").value,
+    classes: readClasses(),
+    modes: readModes(),
+    users: { ...userState, [family]: { classes: readClasses(), modes: readModes() } },
   };
 }
 function applySettings(s) {
@@ -426,10 +760,22 @@ function applySettings(s) {
   const m = s.model, r = s.rx || {};
   $("#m-freq").value = m.freq_mhz; $("#m-climate").value = m.climate; $("#m-n0").value = m.n0; $("#m-pol").value = m.pol;
   $("#m-mdvar").value = m.mdvar; $("#m-time").value = m.time; $("#m-loc").value = m.location; $("#m-sit").value = m.situation;
+  if (m.clutter) $("#m-clutter").value = m.clutter;
+  if (m.noise) $("#m-noise").value = m.noise;
+  if (m.study_type) $("#s-type").value = m.study_type;
+  if (m.coord_service_dbu != null) $("#c-svc").value = m.coord_service_dbu;
+  if (m.coord_interference_dbu != null) $("#c-int").value = m.coord_interference_dbu;
+  setMetric($("#c-h"), m.coord_height_m ?? 9.144);
+  envHint(); coordHint();
   if (s.ground) $("#m-ground").value = s.ground;
   setMetric($("#r-height"), r.height_m ?? 1.524); $("#r-gain").value = r.gain_dbi ?? 0; $("#r-loss").value = r.loss_db ?? 0; $("#r-thr").value = r.threshold_dbm ?? -110;
   setMetric($("#s-radius"), s.radius_km ?? 40.234); $("#s-res").value = s.resolution_m ?? "";
   mBandSync();
+  if (s.users) Object.assign(userState, s.users);
+  else if (s.classes || s.modes) userState.voice = { classes: s.classes, modes: s.modes };
+  setFamily(($("#s-type").value === "data") ? "data" : "voice", false);
+  applyClasses(userState[family]?.classes); applyModes(userState[family]?.modes);
+  bandInfo(false);
   thrHint();
 }
 function thrHint() {
@@ -438,28 +784,57 @@ function thrHint() {
   $("#thr-hint").textContent = `${d} dBm = ${uv < 1 ? uv.toFixed(2) : uv.toFixed(1)} µV across 50 Ω (S9 = −93 dBm, 6 dB per S-unit)`;
 }
 $("#r-thr").addEventListener("input", thrHint);
+let studySettings = null;
+function staleCheck() {
+  const stale = study && studySettings && JSON.stringify(readSettings()) !== studySettings;
+  $("#stale-note").textContent = stale ? "Settings changed since the last study" : "";
+  $("#btn-run2").textContent = study ? "▶ Re-run coverage" : "▶ Run coverage";
+}
+$("#tab-study").addEventListener("change", staleCheck);
+$("#tab-study").addEventListener("input", staleCheck);
+$("#btn-run2").onclick = () => runCoverage(lastRunIds ? "again" : undefined);
+function coordHint() {
+  const f = num($("#m-freq").value, 146.52), k = (dbu) => (dbu - 20 * Math.log10(f) - 77.2).toFixed(1);
+  $("#c-hint").textContent = `At ${f} MHz: ${num($("#c-svc").value, 39)} dBµV/m ≈ ${k(num($("#c-svc").value, 39))} dBm and ${num($("#c-int").value, 19)} dBµV/m ≈ ${k(num($("#c-int").value, 19))} dBm into a 0 dBi antenna. ` +
+    "Contours use the repeater's ERP after duplexer and feedline losses, terrain only (no trees or buildings), 50% of locations and time. Show them in Display → Coordination contours.";
+}
+["#c-svc", "#c-int", "#m-freq"].forEach((id) => $(id).addEventListener("input", coordHint));
 $("#btn-save-settings").onclick = async () => { await api("PUT", "/api/settings", readSettings()); status("Defaults saved", "", 2000); };
 
 // ---------------------------------------------------------------- tabs
 document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
 function showTab(t) {
+  if (t === "links") linkSets();
   document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x.dataset.tab === t));
   document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.id === `tab-${t}`));
 }
 
 // ---------------------------------------------------------------- coverage
 $("#btn-run").onclick = runCoverage;
-async function runCoverage() {
-  const on = sites.filter(isTx).map(effSite);
+let lastRunIds = null;     // site ids of the last study, so "Run coverage" in the Study tab re-runs the same set
+async function runCoverage(only) {
+  if (only === "again") only = lastRunIds && sites.filter((s) => lastRunIds.includes(s.id));
+  const on = (Array.isArray(only) && only.length ? only : sites.filter(isTx)).map(effSite);
+  lastRunIds = Array.isArray(only) && only.length ? only.map((s) => s.id) : null;
   if (!on.length) { status("Tick at least one location to transmit from", "err", 3000); return; }
   const st = readSettings();
   $("#btn-run").disabled = true;
   status(`Computing coverage for ${on.length} site${on.length > 1 ? "s" : ""}…`);
   try {
-    study = await api("POST", "/api/coverage", { sites: on, model: st.model, rx: st.rx, radius_km: st.radius_km, resolution_m: st.resolution_m });
+    const t = st.model.study_type;
+    const classes = t === "signal" ? [] : st.classes;
+    const modes = t === "signal" ? [] : t === "aprs" ? st.modes.filter((m) => APRS_MODES.includes(m.key)) : st.modes;
+    study = await api("POST", "/api/coverage", { sites: on, model: st.model, rx: st.rx, radius_km: st.radius_km, resolution_m: st.resolution_m, classes, modes });
     status(`Done in ${study.elapsed_s} s · ${study.width}×${study.height} cells @ ${fmtLen(study.resolution_m)}`, "", 4000);
+    const keep = $("#d-mode").value;
+    fillModeSelect();
+    $("#d-mode").value = keep;
+    if ($("#d-mode").value !== keep || !$("#d-mode").value || $("#d-mode").selectedOptions[0]?.disabled) $("#d-mode").value = "signal";
     showOverlay(); showTab("display");
-    $("#btn-kmz").disabled = false;
+    viewCtl.cov.classList.remove("leaflet-disabled");
+    $("#btn-kmz").disabled = false; $("#btn-report").disabled = false;
+    rememberStudy(on, st);
+    studySettings = JSON.stringify(readSettings()); staleCheck();
   } catch (err) { status(err.message, "err", 6000); }
   finally { $("#btn-run").disabled = false; }
 }
@@ -474,6 +849,8 @@ function displayQuery() {
 
 async function showOverlay() {
   if (!study) return;
+  if ($("#cmp-with").value) return showCompare();
+  $("#cmp-hint").textContent = CMP_HINT;
   const q = displayQuery();
   const url = `/api/coverage/${study.id}.png?${q}`;
   if (overlay) overlay.setUrl(url);
@@ -483,14 +860,129 @@ async function showOverlay() {
     const leg = await api("GET", `/api/coverage/${study.id}/legend?${q}`);
     $("#legend").innerHTML = leg.map((l) => `<div class="lg"><i style="background:${esc(l.color)}"></i>${esc(l.label)}${l.sub ? `<em>${esc(l.sub)}</em>` : ""}</div>`).join("");
   } catch (err) { status(err.message, "err", 5000); }
+  const MODE_HINTS = {
+    signal: "Signal strength at a receiver with the Study tab's receiver settings.",
+    best: "With several sites ticked: each spot is coloured by the site you'd hear strongest there. Useful for seeing which repeater or node covers which area.",
+    overlap: "How many sites reach each spot above the receiver threshold. Overlap means redundancy, and possible interference on a shared frequency.",
+    coord: "Coordination contours: field strength from the transmitter(s) at the Study tab's coordination height and a 0 dBi antenna. Green = inside the service contour; amber = between the service and interference contours.",
+  };
+  const v = $("#d-mode").value;
+  $("#mode-hint").textContent = v.startsWith("cm:") ? "" : MODE_HINTS[v] || "";
   renderSummary();
 }
+const RANGE_EDGE = 0.97;   // a range this close to the study radius means "reaches the edge"
+const edge = (km) => km >= study.radius_km * RANGE_EDGE;
+function rangeText(km, bold = true) {
+  if (edge(km)) return `${fmtDist(study.radius_km, 0)}+`;
+  return bold ? `<b>${fmtDist(km, 1)}</b>` : fmtDist(km, 1);
+}
+const RATING_BG = { Excellent: "#d7f5df", Good: "#e3f1d0", Fair: "#fff1c2", Limited: "#ffe0cc", "Very limited": "#fde0e0" };
+const cellOf = (ck, mk) => study.matrix.find((x) => x.class === ck && x.mode === mk);
+const modeOf = (mk) => study.modes.find((m) => m.key === mk);
+const DIR_TEXT = { "two-way": "both ways", up: "you → site", down: "site → you" };
+
+// One plain-English line per station type: best voice mode and how APRS fares.
+function renderVerdict() {
+  const lines = study.classes.map((c) => {
+    const voice = study.modes.filter((m) => ["fm", "digital"].includes(m.key)).map((m) => cellOf(c.key, m.key)).filter(Boolean)
+      .sort((a, b) => b.usable_km - a.usable_km)[0];
+    const aprs = cellOf(c.key, "aprs");
+    const bits = [];
+    if (voice) bits.push(voice.usable_km > 0.3 ? `voice usable to ${rangeText(voice.usable_km)}${voice.mode === "fm" ? "" : ` (${esc(modeOf(voice.mode).name.toLowerCase())})`}` : "voice not usable");
+    if (aprs) bits.push(aprs.usable_km > 0.3 ? `APRS works to ${rangeText(aprs.usable_km)}` : "APRS not reliable");
+    if (!voice && !aprs) {   // data or other mode sets: fastest and slowest rates
+      const ms = [...study.modes].sort((a, b) => b.required_dbm - a.required_dbm);
+      for (const m of [ms[0], ms[ms.length - 1]].filter((v, i, a) => v && a.indexOf(v) === i)) {
+        const x = cellOf(c.key, m.key);
+        if (x) bits.push(x.usable_km > 0.3 ? `${esc(m.name)} to ${rangeText(x.usable_km)}` : `${esc(m.name)} not reached`);
+      }
+    }
+    return `<div><b>${esc(c.name)}:</b> ${bits.join("; ")}.</div>`;
+  });
+  $("#verdict").innerHTML = lines.join("");
+}
+
+function renderMatrix() {
+  const el = $("#matrix");
+  if (!study?.matrix?.length) { el.innerHTML = ""; $("#verdict").innerHTML = ""; $("#cell-detail").innerHTML = ""; return; }
+  renderVerdict();
+  const cur = $("#d-mode").value;
+  el.innerHTML = `<table class="matrix"><thead><tr><th></th>${study.classes.map((c) => `<th title="${esc(c.power_w)} W · ${esc(c.gain_dbi)} dBi · ${esc(fmtLen(c.height_m))}">${esc(c.name)}</th>`).join("")}</tr></thead><tbody>
+    ${study.modes.map((m) => `<tr><th class="mode" title="${esc(m.note || "")}">${esc(m.name)}</th>${study.classes.map((c) => {
+      const x = cellOf(c.key, m.key), v = `cm:${c.key}:${m.key}`;
+      return `<td data-v="${v}" class="${cur === v ? "on" : ""}" style="background:${RATING_BG[x.rating]}" title="${esc(c.name)} · ${esc(m.name)}: click to map">
+        <b>${esc(x.rating)}</b>${x.usable_km > 0.3 ? rangeText(x.usable_km, false) : "—"}</td>`;
+    }).join("")}</tr>`).join("")}</tbody></table>
+    <p class="hint" style="margin:4px 0 0">Cell = rating · usable range. Click a cell to map it.</p>`;
+  el.querySelectorAll("td[data-v]").forEach((td) => (td.onclick = () => {
+    $("#d-mode").value = $("#d-mode").value === td.dataset.v ? "signal" : td.dataset.v;
+    showOverlay();
+  }));
+  renderCellDetail();
+  drawRings();
+}
+
+// Which station type x mode the rings describe: the selected cell, else the handheld's best voice mode.
+function ringCell() {
+  const v = $("#d-mode").value;
+  if (v.startsWith("cm:")) { const [, ck, mk] = v.split(":"); return cellOf(ck, mk); }
+  const c = study.classes[0];
+  return study.modes.filter((m) => ["fm", "digital"].includes(m.key)).map((m) => cellOf(c.key, m.key)).filter(Boolean)
+    .sort((a, b) => b.usable_km - a.usable_km)[0] || study.matrix[0];
+}
+function drawRings() {
+  ringSolid.clearLayers(); ringUsable.clearLayers();
+  if (!study?.matrix?.length) { $("#ring-caption").textContent = ""; return; }
+  const x = ringCell(); if (!x) return;
+  const c = study.classes.find((k) => k.key === x.class), m = modeOf(x.mode);
+  const label = (kind, km) => `${c.name} · ${m.name}: ${kind} ${edge(km) ? fmtDist(study.radius_km, 0) + "+" : fmtDist(km, 1)}`;
+  const txSites = sites.filter(isTx);
+  const ring = (group, km, kind, style) => {
+    if (km < 0.3) return;
+    for (const s of txSites) {
+      L.circle([s.lat, s.lon], { radius: km * 1000, fill: false, interactive: false, ...style }).addTo(group);
+      // label at the top of the ring
+      const top = L.latLng(s.lat + (km / 111.2), s.lon);
+      L.tooltip({ permanent: true, direction: "center", className: `ring-label ${kind}` }).setLatLng(top).setContent(esc(label(kind, km))).addTo(group);
+    }
+  };
+  ring(ringUsable, x.usable_km, "usable", { color: "#d98200", weight: 2.5, dashArray: "8 6" });
+  ring(ringSolid, x.solid_km, "solid", { color: "#1b8a3a", weight: 2.5 });
+  $("#ring-caption").textContent = `Rings: ${c.name} · ${m.name}`;
+}
+
+function renderCellDetail() {
+  const v = $("#d-mode").value, el = $("#cell-detail");
+  if (!v.startsWith("cm:")) { el.innerHTML = ""; return; }
+  const [, ck, mk] = v.split(":");
+  const x = cellOf(ck, mk), m = modeOf(mk), c = study.classes.find((k) => k.key === ck);
+  if (!x) { el.innerHTML = ""; return; }
+  el.innerHTML = `<div class="cls on">
+    <div class="cls-h"><b>${esc(c.name)} · ${esc(m.name)}</b><span class="chip r-${x.rating.toLowerCase().replace(/ /g, "-")}">${esc(x.rating)}</span></div>
+    <div class="meta">${esc(c.power_w)} W · ${esc(c.gain_dbi)} dBi · ${fmtLen(c.height_m)} · needs ${esc(m.required_dbm)} dBm ${esc(DIR_TEXT[m.direction])}</div>
+    <div>Solid to ${rangeText(x.solid_km)} · usable to ${rangeText(x.usable_km)} · farthest ≈ ${fmtDist(x.far_km, 1)}</div>
+    <div class="meta">${Math.round(x.share * 100)}% of the area within ${fmtDist(study.radius_km, 0)} (${fmtArea(x.area_km2)})</div>
+    ${m.note ? `<div class="meta">${esc(m.note)}</div>` : ""}
+    ${x.note ? `<div class="note">${esc(x.note)}</div>` : ""}
+  </div>
+  <p class="hint" style="margin:4px 0 0">Solid = 80%+ of locations at that distance work; usable = 50%+. Rating = share of the whole study area covered: Excellent 80%+, Good 60%+, Fair 35%+, Limited 10%+.</p>`;
+}
+
+function fillModeSelect() {
+  const co = $('#d-mode option[value="coord"]');
+  co.hidden = co.disabled = !study?.coord;
+  const og = $("#d-mode-cm");
+  og.innerHTML = study ? study.modes.map((m) => study.classes.map((c) => `<option value="cm:${c.key}:${m.key}">${esc(c.name)} · ${esc(m.name)}</option>`).join("")).join("") : "";
+}
 function renderSummary() {
+  renderMatrix(); renderEdge(); renderByDist(); renderCoord();
   $("#summary").innerHTML = `Area at or above threshold: <b>${fmtArea(study.covered_km2)}</b>
-    <table>${study.sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${fmtArea(s.area_km2)}</td>${study.sites.length > 1 ? `<td title="best server">${fmtArea(s.best_server_km2)}</td>` : ""}</tr>`).join("")}</table>
+    <table>${study.sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${fmtArea(s.area_km2)}</td>${study.sites.length > 1 ? `<td title="Area where this site is the strongest one">${fmtArea(s.best_server_km2)} strongest</td>` : ""}</tr>`).join("")}</table>
     <p class="hint">Cells ${fmtLen(study.resolution_m)} · terrain z${study.dem_zoom} · ${study.elapsed_s} s</p>`;
 }
 ["#d-mode", "#d-min", "#d-max", "#d-step"].forEach((s) => $(s).addEventListener("change", showOverlay));
+$("#ring-solid").addEventListener("change", (e) => (e.target.checked ? ringSolid.addTo(map) : ringSolid.remove()));
+$("#ring-usable").addEventListener("change", (e) => (e.target.checked ? ringUsable.addTo(map) : ringUsable.remove()));
 $("#d-opacity").addEventListener("input", () => overlay && overlay.setOpacity(+$("#d-opacity").value));
 $("#btn-kmz").onclick = () => { if (study) location.href = `/api/coverage/${study.id}.kmz?${displayQuery()}`; };
 
@@ -498,7 +990,7 @@ $("#btn-kmz").onclick = () => { if (study) location.href = `/api/coverage/${stud
 let hoverTimer, hoverSeq = 0;
 map.on("mousemove", (e) => {
   const ro = $("#readout");
-  const ll = `${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)}`;
+  const ll = `${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)} · ${maidenhead(e.latlng.lat, e.latlng.lng, 8)}`;
   ro.style.display = "block"; ro.textContent = ll;
   clearTimeout(hoverTimer);
   if (!study) return;
@@ -508,6 +1000,10 @@ map.on("mousemove", (e) => {
       const r = await api("GET", `/api/coverage/${study.id}/at?lat=${e.latlng.lat}&lon=${e.latlng.lng}`);
       if (seq !== hoverSeq) return;
       const lines = (r.values || []).slice(0, 5).map((v) => `${v.name.padEnd(14).slice(0, 14)} ${v.dbm.toFixed(1).padStart(7)} dBm  ${v.s.padEnd(6)} ${v.uv < 1 ? v.uv.toFixed(2) : v.uv.toFixed(1)} µV`);
+      if (r.modes?.length) {
+        lines.push("".padEnd(15) + r.modes[0].classes.map((c) => c.name.padEnd(11)).join(""));
+        for (const m of r.modes) lines.push(m.name.padEnd(15) + m.classes.map((c) => `${c.ok ? "✓" : "✗"} ${(c.margin_db >= 0 ? "+" : "") + c.margin_db.toFixed(0)} dB`.padEnd(11)).join(""));
+      }
       ro.textContent = [ll, ...lines].join("\n");
     } catch {}
   }, 120);
@@ -526,6 +1022,8 @@ function endpoint(pt, site) {
     gain_dbi: st.rx.gain_dbi, loss_db: st.rx.loss_db, threshold_dbm: st.rx.threshold_dbm };
 }
 function profileClick(pt, site) {
+  // A double-click lands two clicks on the same spot; ignore the repeat.
+  if (pf.a && !pf.b && map.latLngToContainerPoint([pf.a.lat, pf.a.lon]).distanceTo(map.latLngToContainerPoint([pt.lat, pt.lon])) < 6) return;
   const ep = endpoint(pt, site);
   pf.pts.push(L.circleMarker([pt.lat, pt.lon], { radius: 6, color: "#111", weight: 2, fillColor: "#fff", fillOpacity: 1 }).addTo(map));
   if (!pf.a) { pf.a = ep; status("Now click the other end", "", 0); return; }
@@ -551,6 +1049,7 @@ $("#pf-ha").addEventListener("change", runProfile);
 $("#pf-hb").addEventListener("change", runProfile);
 $("#pf-swap").onclick = () => { [pf.a, pf.b] = [pf.b, pf.a]; setMetric($("#pf-ha"), pf.a.height_m); setMetric($("#pf-hb"), pf.b.height_m); runProfile(); };
 $("#pf-close").onclick = () => { $("#drawer").hidden = true; clearProfilePoints(); };
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#drawer").hidden && !tool && $("#editor").hidden) { $("#drawer").hidden = true; clearProfilePoints(); } });
 window.addEventListener("resize", () => pf.data && !$("#drawer").hidden && drawProfile());
 
 function budgetRow(label, b) {
@@ -572,6 +1071,8 @@ function profileStats() {
     <tr><td class="k">Free-space loss</td><td>${d.fspl_db} dB</td></tr>
     <tr><td class="k">ITM path loss</td><td><b>${d.loss_db} dB</b></td></tr>
     <tr><td class="k">Excess over free space</td><td>${d.excess_db} dB</td></tr>
+    ${d.clutter_a_db || d.clutter_b_db ? `<tr><td class="k">Trees / buildings A / B</td><td>${d.clutter_a_db} / ${d.clutter_b_db} dB</td></tr>` : ""}
+    ${d.noise_db ? `<tr><td class="k">Local noise penalty</td><td>+${d.noise_db} dB</td></tr>` : ""}
     <tr><td class="k">ITM mode</td><td>${esc(d.mode)}</td></tr>
     ${budgetRow("RX at B (A transmits)", d.ab)}
     ${budgetRow("RX at A (B transmits)", d.ba)}
@@ -610,13 +1111,305 @@ function drawProfile() {
     <text x="${m.l + 4}" y="${m.t + 10}">${imp() ? "ft ASL · mi" : "m ASL · km"} →   red: line of sight · blue dashed: 1st Fresnel zone · faint: 60% F1</text>`;
 }
 
+// ---------------------------------------------------------------- environment hint
+async function envHint() {
+  const f = num($("#m-freq").value, 146);
+  const ht = readClasses().map((c) => (+c.height_m).toFixed(3));
+  try {
+    const e = await api("GET", `/api/environment?freq_mhz=${f}&heights=${ht.join(",")}`);
+    const cl = e.clutter[$("#m-clutter").value], nz = e.noise[$("#m-noise").value];
+    const losses = readClasses().map((c, i) => `${c.name} ${cl.loss_db[i] ?? 0} dB`).join(", ");
+    $("#env-hint").textContent = ($("#m-clutter").value === "none" ? "Terrain only: trees and buildings are not counted. " :
+      `Loss through ${cl.label.toLowerCase()} clutter (about ${fmtLen(cl.height_m)} tall) at ${f} MHz: ${losses}. `) +
+      (nz.penalty_db ? `Local noise means every mode needs ${nz.penalty_db} dB more signal.` : "No extra noise allowance.");
+  } catch { $("#env-hint").textContent = ""; }
+}
+["#m-clutter", "#m-noise", "#m-freq"].forEach((id) => $(id).addEventListener("change", envHint));
+$("table.stations").addEventListener("change", envHint);
+
+// ---------------------------------------------------------------- compare
+const CMP_HINT = "Run another study (e.g. a different antenna height or band), then pick the earlier one here to see coverage gained and lost.";
+const studyHistory = [];
+function rememberStudy(on, st) {
+  const names = on.map((s) => s.name).join(", ");
+  const t = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  studyHistory.unshift({ id: study.id, label: `${t} · ${names.length > 34 ? names.slice(0, 33) + "…" : names} · ${st.model.freq_mhz} MHz · ${fmtLen(on[0].height_m)}` });
+  studyHistory.splice(12);
+  const sel = $("#cmp-with");
+  sel.innerHTML = `<option value="">— nothing —</option>` + studyHistory.slice(1).map((h) => `<option value="${h.id}">${esc(h.label)}</option>`).join("");
+  sel.value = "";
+}
+$("#cmp-with").addEventListener("change", showOverlay);
+async function showCompare() {
+  const v = $("#d-mode").value;
+  const view = v === "signal" || v.startsWith("cm:") ? v : "signal";
+  const q = new URLSearchParams({ a: $("#cmp-with").value, b: study.id, view }).toString();
+  try {
+    const r = await api("GET", `/api/compare?${q}`);
+    const url = `/api/compare.png?${q}`;
+    if (overlay) overlay.setUrl(url); else overlay = L.imageOverlay(url, r.bounds, { opacity: +$("#d-opacity").value, interactive: false }).addTo(map);
+    overlay.setBounds(L.latLngBounds(r.bounds));
+    $("#legend").innerHTML = r.legend.map((l) => `<div class="lg"><i style="background:${esc(l.color)}"></i>${esc(l.label)}</div>`).join("");
+    const net = r.gained_km2 - r.lost_km2;
+    $("#cmp-hint").innerHTML = `Comparing ${view === "signal" ? "signal above threshold" : esc($("#d-mode").selectedOptions[0]?.textContent || view)}:
+      gained <b>${fmtArea(r.gained_km2)}</b>, lost <b>${fmtArea(r.lost_km2)}</b> (net ${net >= 0 ? "+" : "−"}${fmtArea(Math.abs(net))}).
+      ${v === "best" || v === "overlap" ? "Pick Signal or a station type × mode view to compare it." : ""}`;
+    $("#mode-hint").textContent = "";
+    renderSummary();
+  } catch (err) { status(err.message, "err", 6000); $("#cmp-with").value = ""; showOverlay(); }
+}
+
+// ---------------------------------------------------------------- report
+$("#btn-report").onclick = () => {
+  if (!study) return;
+  const q = new URLSearchParams({ id: study.id, mode: $("#d-mode").value, units });
+  window.open(`/static/report.html?${q}`, "_blank");
+};
+
+// ---------------------------------------------------------------- link planner
+function linkSets() {
+  const groups = [...new Set(sites.map((s) => s.group || "Ungrouped"))];
+  const cur = $("#lk-set").value;
+  $("#lk-set").innerHTML = `<option value="pair">Two locations (point to point)</option><option value="tx">Ticked locations (${sites.filter(isTx).length})</option><option value="all">All locations (${sites.length})</option>` +
+    groups.map((g) => `<option value="g:${esc(g)}">Group: ${esc(g)} (${sites.filter((s) => (s.group || "Ungrouped") === g).length})</option>`).join("");
+  if (cur) $("#lk-set").value = cur;
+  const opts = [...sites].sort((a, b) => a.name.localeCompare(b.name)).map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("");
+  for (const id of ["#lk-a", "#lk-b"]) { const v = $(id).value; $(id).innerHTML = opts; if (v) $(id).value = v; }
+  if (!$("#lk-b").value || $("#lk-b").value === $("#lk-a").value) $("#lk-b").selectedIndex = Math.min(1, sites.length - 1);
+  lkPairSync();
+  $("#lk-mode").innerHTML = readModes().map((m) => `<option value="${m.key}">${esc(m.name)} (needs ${m.required_dbm} dBm)</option>`).join("");
+}
+
+let linkData = null;
+function lkPairSync() {
+  const pair = $("#lk-set").value === "pair";
+  $("#lk-a-l").hidden = $("#lk-b-l").hidden = !pair;
+  $("#lk-hint").textContent = pair ? "Shows the link both ways here; the path profile has the terrain and Fresnel zone." : "Results open below the map. Click a link for its path profile.";
+  if (!pair) $("#lk-pair").innerHTML = "";
+}
+$("#lk-set").addEventListener("change", lkPairSync);
+$("#btn-links").onclick = async () => {
+  const sel = $("#lk-set").value;
+  if (sel === "pair") return checkPair();
+  const list = (sel === "tx" ? sites.filter(isTx) : sel === "all" ? sites : sites.filter((s) => "g:" + (s.group || "Ungrouped") === sel)).map(effSite);
+  if (list.length < 2) { status("Pick a set with at least two locations", "err", 3000); return; }
+  const m = readModes().find((x) => x.key === $("#lk-mode").value);
+  $("#btn-links").disabled = true; status(`Checking ${list.length * (list.length - 1) / 2} links…`);
+  try {
+    linkData = await api("POST", "/api/links", { sites: list, model: readSettings().model, required_dbm: m.required_dbm });
+    linkData.list = list; linkData.modeName = m.name;
+    renderLinks(); status("");
+  } catch (err) { status(err.message, "err", 6000); }
+  finally { $("#btn-links").disabled = false; }
+};
+async function checkPair() {
+  const a = sites.find((x) => x.id === $("#lk-a").value), b = sites.find((x) => x.id === $("#lk-b").value);
+  if (!a || !b || a === b) { status("Pick two different locations", "err", 3000); return; }
+  const m = readModes().find((x) => x.key === $("#lk-mode").value);
+  const ea = effSite(a), eb = effSite(b);
+  $("#btn-links").disabled = true; status("Checking the link…");
+  try {
+    const d = await api("POST", "/api/links", { sites: [ea, eb], model: readSettings().model, required_dbm: m.required_dbm });
+    const l = d.links[0]; status("");
+    const row = (from, to, dbm, mg) => `<tr><td>${esc(from)} → ${esc(to)}</td><td>${dbm == null ? "no TX power" : `${dbm} dBm`}</td>
+      <td style="background:${marginColor(mg)}">${mg == null ? "—" : `${mg >= 0 ? "+" : ""}${mg.toFixed(1)} dB`}</td></tr>`;
+    const worst = Math.min(l.ab_margin ?? Infinity, l.ba_margin ?? Infinity);
+    const verdict = !isFinite(worst) ? "" : worst >= 20 ? "Solid link." : worst >= 10 ? "Good link." : worst >= 0 ? "Works, but may fade." : "Won't work reliably.";
+    $("#lk-pair").innerHTML = `<div class="cls on"><div class="cls-h"><b>${esc(a.name)} ↔ ${esc(b.name)}</b></div>
+      <div class="meta">${fmtDist(l.distance_km, 1)} · path loss ${l.loss_db} dB · ${esc(l.path)} path · ${esc(m.name)} needs ${d.need_dbm} dBm</div>
+      <table class="bydist"><thead><tr><th>Direction</th><th>Received</th><th>Margin</th></tr></thead><tbody>
+      ${row(a.name, b.name, l.ab_dbm, l.ab_margin)}${row(b.name, a.name, l.ba_dbm, l.ba_margin)}</tbody></table>
+      <div style="margin-top:4px"><b>${verdict}</b></div>
+      <div class="row gap" style="margin-top:6px"><button class="small" id="lk-pf">Show path profile</button></div></div>`;
+    $("#lk-pf").onclick = () => { clearProfilePoints(); profileClick({ lat: ea.lat, lon: ea.lon }, ea); profileClick({ lat: eb.lat, lon: eb.lon }, eb); };
+  } catch (err) { status(err.message, "err", 6000); }
+  finally { $("#btn-links").disabled = false; }
+}
+function marginColor(mg) {
+  if (mg == null) return "#eef1f5";
+  return mg >= 20 ? "#bfe8c9" : mg >= 10 ? "#d9f0c4" : mg >= 0 ? "#fff1c2" : mg >= -10 ? "#ffd9bf" : "#fbcaca";
+}
+function renderLinks() {
+  const d = linkData;
+  const cell = {};
+  for (const l of d.links) { cell[`${l.a},${l.b}`] = { l, mg: l.ab_margin, dbm: l.ab_dbm }; cell[`${l.b},${l.a}`] = { l, mg: l.ba_margin, dbm: l.ba_dbm }; }
+  $("#lk-title").textContent = `Links · ${d.modeName}`;
+  $("#lk-sub").textContent = `Row transmits, column receives. Cell = fade margin over ${d.need_dbm} dBm${d.noise_db ? ` (incl. +${d.noise_db} dB noise)` : ""}.`;
+  $("#lk-table").innerHTML = `<table class="links"><thead><tr><th></th>${d.sites.map((s) => `<th>${esc(s.name)}</th>`).join("")}</tr></thead><tbody>
+    ${d.sites.map((a, i) => `<tr><th>${esc(a.name)}</th>${d.sites.map((b, j) => {
+      if (i === j) return `<td class="self"></td>`;
+      const c = cell[`${i},${j}`];
+      if (!c) return `<td class="self">—</td>`;
+      const t = `${a.name} → ${b.name}\n${fmtDist(c.l.distance_km, 1)} · loss ${c.l.loss_db} dB · ${c.l.path} path` + (c.dbm != null ? `\nreceived ${c.dbm} dBm` : "\n(no TX power set)");
+      return `<td data-i="${i}" data-j="${j}" style="background:${marginColor(c.mg)}" title="${esc(t)}">${c.mg == null ? "—" : (c.mg >= 0 ? "+" : "") + c.mg.toFixed(0)}${c.l.path === "clear" ? " ◦" : ""}</td>`;
+    }).join("")}</tr>`).join("")}</tbody></table>
+    <p class="hint">◦ = clear line of sight with 60% Fresnel clearance. Green ≥ +10 dB is a solid link; yellow 0 … +10 dB works but may fade; orange/red won't work reliably. Hover a cell for distance and loss.</p>`;
+  $("#links-drawer").hidden = false; $("#drawer").hidden = true;
+  $("#lk-table").querySelectorAll("td[data-i]").forEach((td) => (td.onclick = () => {
+    const a = d.list[+td.dataset.i], b = d.list[+td.dataset.j];
+    $("#links-drawer").hidden = true;
+    clearProfilePoints();
+    profileClick({ lat: a.lat, lon: a.lon }, a); profileClick({ lat: b.lat, lon: b.lon }, b);
+  }));
+}
+$("#lk-close").onclick = () => ($("#links-drawer").hidden = true);
+
+// ---------------------------------------------------------------- best spot
+$("#btn-spot").onclick = () => setTool("area");
+let areaA = null, areaRect = null, areaBounds = null;
+const spotLayer = L.layerGroup().addTo(map);
+function clearAreaDraft() { if (!areaBounds && areaRect) { areaRect.remove(); areaRect = null; } areaA = null; map.off("mousemove", areaMove); }
+function areaMove(e) {
+  if (!areaA) return;
+  const b = L.latLngBounds(areaA, e.latlng);
+  if (areaRect) areaRect.setBounds(b);
+  else areaRect = L.rectangle(b, { color: "#111", weight: 1.5, dashArray: "5 4", fillOpacity: 0.05, interactive: false }).addTo(map);
+}
+function areaClick(ll) {
+  if (!areaA) {
+    spotLayer.clearLayers(); if (areaRect) { areaRect.remove(); areaRect = null; } areaBounds = null;
+    areaA = ll; map.on("mousemove", areaMove); status("Now click the opposite corner", "", 0); return;
+  }
+  areaMove({ latlng: ll });
+  const b = L.latLngBounds(areaA, ll);
+  areaBounds = [[b.getSouth(), b.getWest()], [b.getNorth(), b.getEast()]];
+  map.off("mousemove", areaMove); areaA = null;
+  setTool(null); openSpotDialog();
+}
+function openSpotDialog() {
+  $("#sp-radio").innerHTML = `<option value="">Custom power / gain</option>` + radios.map((r) => `<option value="${esc(r.id)}">${esc(r.name)} — ${esc(fmtMHz(r.freq_mhz))}</option>`).join("");
+  const rep = radios.find((r) => /repeater/i.test(r.name)); if (rep) $("#sp-radio").value = rep.id;
+  $("#sp-custom").hidden = !!$("#sp-radio").value;
+  if (!$("#sp-height").value) setMetric($("#sp-height"), 30.48);
+  setMetric($("#sp-radius"), readSettings().radius_km);
+  $("#sp-class").innerHTML = readClasses().map((c) => `<option value="${c.key}">${esc(c.name)}</option>`).join("");
+  $("#sp-class").value = family === "voice" ? "mobile" : "dish";
+  $("#sp-mode").innerHTML = readModes().map((m) => `<option value="${m.key}">${esc(m.name)}</option>`).join("");
+  $("#sp-results").innerHTML = "";
+  $("#spot-dialog").hidden = false;
+}
+$("#sp-radio").onchange = () => ($("#sp-custom").hidden = !!$("#sp-radio").value);
+$("#sp-cancel").onclick = () => ($("#spot-dialog").hidden = true);
+$("#spot-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const r = radios.find((x) => x.id === $("#sp-radio").value);
+  const st = readSettings();
+  const station = r ? { power_w: r.power_w, gain_dbi: r.gain_dbi, loss_db: r.loss_db, freq_mhz: r.freq_mhz }
+    : { power_w: num($("#sp-power").value, 50), gain_dbi: num($("#sp-gain").value, 0), loss_db: 0 };
+  station.height_m = inMetric($("#sp-height")) ?? 30.48;
+  const cls = readClasses().find((c) => c.key === $("#sp-class").value), mode = readModes().find((m) => m.key === $("#sp-mode").value);
+  $("#sp-go").disabled = true; $("#sp-results").innerHTML = `<p class="hint">Searching 36 hilltops… this takes a little while.</p>`;
+  try {
+    const res = await api("POST", "/api/bestspot", { bounds: areaBounds, station, cls, mode, model: st.model, rx: st.rx, radius_km: inMetric($("#sp-radius")) ?? st.radius_km });
+    showSpots(res, station);
+  } catch (err) { $("#sp-results").innerHTML = `<p class="bad">${esc(err.message)}</p>`; }
+  finally { $("#sp-go").disabled = false; }
+};
+function showSpots(res, station) {
+  spotLayer.clearLayers();
+  const rows = res.candidates.map((c, i) => {
+    const icon = L.divIcon({ className: "", iconSize: [24, 24], iconAnchor: [12, 12], html: `<div class="spot-icon ${i === 0 ? "top" : ""}">${c.rank}</div>` });
+    const m = L.marker([c.lat, c.lon], { icon, zIndexOffset: 1000 - i }).addTo(spotLayer);
+    m.bindPopup(() => {
+      const d = document.createElement("div");
+      d.innerHTML = `<b>#${c.rank}</b> · covers ${fmtArea(c.area_km2)} (${Math.round(c.share * 100)}%)<br>Ground ${both(c.ground_m)} ASL<br>${c.lat.toFixed(5)}, ${c.lon.toFixed(5)} · ${maidenhead(c.lat, c.lon)}
+        <div class="popup-actions"><button class="small" data-a="pin">Pin here</button></div>`;
+      d.querySelector('[data-a="pin"]').onclick = () => { m.closePopup(); openEditor({ lat: +c.lat.toFixed(6), lon: +c.lon.toFixed(6), name: `Candidate #${c.rank}`, height_m: station.height_m, radio_id: $("#sp-radio").value || "", power_w: station.power_w, gain_dbi: station.gain_dbi, loss_db: station.loss_db }); };
+      return d;
+    });
+    return `<tr data-i="${i}"><td><b>#${c.rank}</b></td><td>${fmtArea(c.area_km2)}</td><td>${Math.round(c.share * 100)}%</td><td>${c.margin_db >= 0 ? "+" : ""}${c.margin_db} dB</td><td>${fmtLen(c.ground_m)}</td></tr>`;
+  });
+  $("#sp-results").innerHTML = `<table><thead><tr><th>Rank</th><th>Covers</th><th>Share</th><th title="Average fade margin over the area">Margin</th><th>Ground</th></tr></thead><tbody>${rows.join("")}</tbody></table>
+    ${res.saturated ? `<p class="note">Several spots cover nearly everything within the radius, so they're ranked by average signal margin. Increase the radius to separate them better.</p>` : ""}
+    <p class="hint">Checked ${res.searched} hilltops in ${res.elapsed_s} s, at coarse resolution. Numbered markers are on the map: click one to pin it, then run a full study there.</p>`;
+  $("#sp-results").querySelectorAll("tr[data-i]").forEach((tr) => (tr.onclick = () => { const c = res.candidates[+tr.dataset.i]; $("#spot-dialog").hidden = true; map.setView([c.lat, c.lon], Math.max(map.getZoom(), 12)); }));
+}
+
+// ---------------------------------------------------------------- study type
+const APRS_MODES = ["aprs", "pkt1200", "pkt9600"];
+function applyType(userChange) {
+  const t = $("#s-type").value;
+  setFamily(t === "data" ? "data" : "voice", true);
+  document.querySelectorAll("#tab-study [data-for]").forEach((el) => (el.hidden = !el.dataset.for.split(" ").includes(t)));
+  document.querySelectorAll("#modes-body tr[data-m]").forEach((tr) => (tr.hidden = t === "aprs" && !APRS_MODES.includes(tr.dataset.m)));
+  if (userChange && t === "aprs" && Math.abs(num($("#m-freq").value, 0) - 144.39) > 0.001) {
+    $("#m-freq").value = 144.39; mBandSync(); bandInfo(true); envHint(); coordHint();
+  }
+  if (userChange && t === "data" && num($("#m-freq").value, 0) < 900) {
+    $("#m-freq").value = 2437; mBandSync(); bandInfo(true); envHint(); coordHint();
+  }
+}
+$("#s-type").addEventListener("change", () => { applyType(true); staleCheck(); });
+
+// ---------------------------------------------------------------- wide-area studies
+const RADIUS_PICKS = () => (imp() ? [25, 50, 75, 100].map((m) => [m, m / MI, `${m}`]) : [40, 80, 120, 160].map((k) => [k, k, `${k}`]));
+function radiusPicks() {
+  const cur = inMetric($("#s-radius"));
+  $("#s-radius-picks").innerHTML = RADIUS_PICKS().map(([v, km, lbl]) =>
+    `<button type="button" data-km="${km}" class="${cur != null && Math.abs(cur - km) < 0.05 ? "on" : ""}">${lbl}</button>`).join("");
+  $("#s-radius-picks").querySelectorAll("button").forEach((b) => (b.onclick = () => { setMetric($("#s-radius"), +b.dataset.km); radiusPicks(); staleCheck(); }));
+}
+$("#s-radius").addEventListener("input", radiusPicks);
+
+// Distance bands: 25 mi (imperial) or 40 km, or quarters of the radius for small studies.
+function distBands() {
+  const step = imp() ? 25 / MI : 40;
+  const r = study.radius_km;
+  const n = r >= step * 1.5 ? Math.ceil(r / step - 0.05) : 4;
+  const w = r >= step * 1.5 ? step : r / 4;
+  return Array.from({ length: n }, (_, i) => [i * w, Math.min((i + 1) * w, r)]);
+}
+function bandShare(x, lo, hi) {
+  const rg = x.rings; if (!rg) return null;
+  let t = 0, h = 0;
+  rg.tot.forEach((v, i) => { const c = (i + 0.5) * rg.bw_km; if (c >= lo && c < hi) { t += v; h += rg.hit[i]; } });
+  return t ? h / t : null;
+}
+const shareBg = (p) => (p == null ? "#f4f6f9" : p >= 0.8 ? "#d7f5df" : p >= 0.5 ? "#fff1c2" : p >= 0.2 ? "#ffe0cc" : "#fde0e0");
+function renderByDist() {
+  const el = $("#by-dist");
+  if (!study?.matrix?.[0]?.rings) { el.innerHTML = ""; return; }
+  const x = ringCell(); if (!x) { el.innerHTML = ""; return; }
+  const c = study.classes.find((k) => k.key === x.class);
+  const bands = distBands();
+  const head = bands.map(([a, b]) => `<th>${a < 0.01 ? "0" : fmtDist(a, 0).replace(/ \S+$/, "")}–${fmtDist(b, 0)}</th>`).join("");
+  el.innerHTML = `<table class="bydist"><thead><tr><th>${esc(c.name)}</th>${head}</tr></thead><tbody>
+    ${study.modes.map((m) => { const cx = cellOf(c.key, m.key); return `<tr><td>${esc(m.name)}</td>${bands.map(([a, b]) => {
+      const p = bandShare(cx, a, b); return `<td style="background:${shareBg(p)}">${p == null ? "—" : Math.round(p * 100) + "%"}</td>`; }).join("")}</tr>`; }).join("")}
+    </tbody></table><p class="hint" style="margin:4px 0 0">Share of locations that work in each distance band (${esc(c.name.toLowerCase())}; click a matrix cell to switch station type).</p>`;
+}
+function renderEdge() {
+  const el = $("#edge-note");
+  const x = study?.matrix?.length && ringCell();
+  const atEdge = x && edge(x.usable_km);
+  const next = RADIUS_PICKS().map(([, km]) => km).find((km) => km > study.radius_km * 1.05);
+  el.innerHTML = atEdge && next
+    ? `<div class="note">Usable coverage reaches the edge of this ${fmtDist(study.radius_km, 0)} study, so the real range is farther.
+        <button class="small" id="btn-widen">Re-run at ${fmtDist(next, 0)}</button></div>` : "";
+  if (atEdge && next) $("#btn-widen").onclick = () => { setMetric($("#s-radius"), next); radiusPicks(); runCoverage(lastRunIds ? "again" : undefined); };
+}
+function renderCoord() {
+  const el = $("#coord-sum"), c = study?.coord;
+  if (!c) { el.innerHTML = ""; return; }
+  el.innerHTML = `<h3>Coordination contours</h3><table class="bydist"><thead><tr><th>Contour</th><th>Level</th><th>Area</th><th>Typical</th><th>Farthest</th></tr></thead><tbody>
+    ${c.contours.map((k) => `<tr><td>${esc(k.label)}</td><td>${k.dbu} dBµV/m<br><span class="meta">${k.dbm_0dbi} dBm</span></td><td>${fmtArea(k.area_km2)}</td>
+      <td>${fmtDist(k.typical_km, 0)}</td><td>${k.edge ? `${fmtDist(study.radius_km, 0)}+` : fmtDist(k.far_km, 0)}</td></tr>`).join("")}</tbody></table>
+    <p class="hint" style="margin:4px 0 0">Receive antenna 0 dBi at ${fmtLen(c.height_m)}. Typical = median distance of the area inside the contour; farthest = 98th percentile.
+    ${c.contours.some((k) => k.edge) ? "<b>The interference contour reaches the study edge: re-run with a larger radius for coordination.</b>" : ""}
+    <a href="#" id="coord-show">Show on map</a></p>`;
+  $("#coord-show").onclick = (e) => { e.preventDefault(); $("#d-mode").value = "coord"; showOverlay(); };
+}
+
 // ---------------------------------------------------------------- boot
 (async () => {
   unitLabels();
-  setMetric($("#s-radius"), 40.234); setMetric($("#r-height"), 1.524);
+  $("#m-clutter").value = "suburban"; $("#m-noise").value = "rural";
+  setMetric($("#s-radius"), 40.234); setMetric($("#r-height"), 1.524); applyClasses(null); applyModes(null);
   if (location.hash.length > 1) showTab(location.hash.slice(1));
   try { applySettings(await api("GET", "/api/settings")); } catch {}
-  thrHint(); mBandSync();
+  thrHint(); mBandSync(); bandInfo(false); envHint();
+  if (inMetric($("#c-h")) == null) setMetric($("#c-h"), 9.144);
+  coordHint(); radiusPicks(); applyType(false); staleCheck();
   await loadAll(true);
 })();
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (!$("#editor").hidden) $("#editor").hidden = true; else if (tool) setTool(null); } });
