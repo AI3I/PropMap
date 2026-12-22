@@ -55,7 +55,7 @@ Other distributions work if you install the tools yourself and pass `--no-deps`.
 | `--max-cells N` | cells per study; see [Settings](#settings). Machines with 4 cores or fewer get 300000. |
 | `--domain NAME` | set up nginx for `NAME` |
 | `--email ADDR` | with `--domain`: get a Let's Encrypt certificate (you agree to the Let's Encrypt terms) |
-| `--auth USER` | with `--domain`: require a login; you're asked for the password |
+| `--auth USER` | with `--domain`: an extra nginx login in front of PropMap's own sign-in (rarely needed) |
 | `--no-deps` | don't install packages |
 | `--no-service` | build and install only (containers, or your own process manager) |
 | `--portable` | build for any CPU of this architecture instead of this exact one |
@@ -98,8 +98,25 @@ Without the installer, start from `deploy/nginx-propmap.conf.example`. Any rever
 works (Caddy, Apache, HAProxy, a Hestia / cPanel proxy template). Allow long requests (a
 wide study can take minutes on slow hardware) and uploads of a few MB for imports.
 
-PropMap has no accounts of its own: anyone who can reach it can edit locations and radios.
-Put it behind a login (as above) if it's reachable from the internet.
+## Accounts
+
+PropMap has its own sign-in page and accounts. Each user has their own locations, settings and
+saved studies; station templates are shared. Admins add, edit, disable and remove users from the
+account menu (top right) → **Manage users**.
+
+Create the first admin on the server (it asks for the password):
+
+    sudo propmap-user add NAME --admin
+
+`propmap-user` also lists users, resets a password (`propmap-user password NAME`), and turns
+admin or disabled on and off, for when nobody can sign in. Passwords are stored as scrypt hashes;
+sessions last 30 days. Data saved before accounts existed belongs to the first admin.
+
+Moving from an nginx login (`--auth`, from before accounts existed): copy the htpasswd file to
+`/var/lib/propmap/import.htpasswd` (owned by the service user) before upgrading. On first start
+its users become admins and keep their passwords (apr1 and SHA-512 crypt hashes are read, and
+re-hashed with scrypt at first sign-in). Then remove the old `/etc/nginx/propmap.htpasswd` and
+run the installer again, so nginx stops asking for a second login.
 
 ## Docker / Podman
 
@@ -130,7 +147,9 @@ checkout. After changing `core/rfcore.cpp`, run `make -C core`. The reference te
 
 A Raspberry Pi 4 or 5 with a 64-bit OS (Raspberry Pi OS / Debian arm64) runs PropMap well.
 The installer limits studies to about 550 × 550 cells there (`PROPMAP_MAX_CELLS=300000`); a
-repeater study then takes roughly 30–45 seconds on a Pi 4. Use a heatsink or fan: studies
+repeater study then takes about a minute on a Pi 4 (see
+[sizing](../README.md#requirements-and-sizing)). For detailed studies over wide areas, use a
+machine with more cores. Use a heatsink or fan: studies
 keep all four cores busy. 32-bit Raspberry Pi OS is not recommended (no prebuilt wheels
 for the Python libraries).
 
@@ -144,7 +163,13 @@ for the Python libraries).
 | `PROPMAP_PORT` | `8095` | listen port |
 | `PROPMAP_DB` | `/var/lib/propmap/propmap.db` | SQLite database (locations, radios, settings) |
 | `PROPMAP_TERRAIN_CACHE` | `/var/lib/propmap/terrarium` | terrain tile cache |
-| `PROPMAP_MAX_CELLS` | `1500000` | most cells in one study; lower is faster and coarser |
+| `PROPMAP_MAX_CELLS` | `1500000` | most cells in one study (sets the finest resolution per radius); see [sizing](../README.md#requirements-and-sizing) |
+| `PROPMAP_AUTO_CELLS` | `300000` | cells an automatic-resolution study aims for |
+| `PROPMAP_SEC_PER_MCELL` | `60` | starting guess of this server's speed (seconds per million cells per site) for the time estimate; PropMap then learns it from its own studies |
+| `PROPMAP_MEM_STUDIES` | `12` | studies kept in memory for viewing |
+| `PROPMAP_STUDIES` | `studies/` next to the database | where recent and saved studies are stored |
+| `PROPMAP_SAVED_STUDIES` | `8` | recent studies kept on disk (so a restart doesn't lose the one on screen) |
+| `PROPMAP_SAVED_GB` | `5` | disk budget for those recent studies; saved (named) studies are kept until deleted |
 | `PROPMAP_TILE_URL` | AWS Terrain Tiles | terrain source (Terrarium PNG format, `{z}/{x}/{y}`) |
 
 Restart after changes: `sudo systemctl restart propmap` (or `rc-service propmap restart`).

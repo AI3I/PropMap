@@ -13,7 +13,6 @@ const APRS_MODES = ["aprs", "pkt1200", "pkt9600"];
 // (data links rate all their data-rate tiers). Thresholds are in Settings → Modes. Which modes
 // get range rings is chosen afterwards, on the Results tab.
 const STUDY_MODES = { repeater: ["fm", "digital"], simplex: ["fm", "digital"], aprs: APRS_MODES };
-const ringModesOff = new Set();
 const imp = () => units === "imperial";
 const trim = (v, d) => String(+(+v).toFixed(d));
 const fmtLen = (m, d = 0) => (m == null ? "—" : imp() ? `${trim(m * FT, d)} ft` : `${trim(m, d)} m`);
@@ -60,10 +59,13 @@ const PALETTE = ["#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4", "#42d4f4
 
 async function api(method, url, body) {
   const r = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 401 && url !== "/api/me/password") { location.replace("/"); throw new Error("signed out"); }   // session ended: back to sign-in
   if (!r.ok) {
     let msg = r.statusText;
     try { const j = await r.json(); msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); } catch {}
-    throw new Error(msg);
+    const err = new Error(msg); err.status = r.status;
+    if (r.status === 404 && /^\/api\/coverage\/[^/]+(\/|\.)/.test(url)) studyGone();
+    throw err;
   }
   return r.json();
 }
@@ -81,9 +83,9 @@ function status(msg, kind = "", ms = 0) {
 // run times in this browser, so the next one can say "of about 0:50" and fill a bar toward it.
 let busyTick, busyJob = null;
 const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
-function busy(msg, key) {
+function busy(msg, key, estimate = null) {
   const times = JSON.parse(localStorage.getItem("propmap.timing") || "{}")[key] || [];
-  const est = times.length ? times.reduce((a, b) => a + b, 0) / times.length : null;
+  const est = estimate ?? (times.length ? times.reduce((a, b) => a + b, 0) / times.length : null);
   status(""); const el = $("#status");
   el.className = "busy"; el.style.display = "block";
   el.innerHTML = `<span class="busy-msg"></span> <span class="busy-t"></span><i class="busy-bar"><b></b></i>`;
@@ -115,9 +117,16 @@ const bases = {
   "Satellite": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Imagery © Esri, Maxar, Earthstar Geographics" }),
 };
 bases.Topographic.addTo(map);
-// Range rings (solid / usable) for the selected station type x mode; toggled as overlays.
-const ringSolid = L.layerGroup().addTo(map);
-const ringUsable = L.layerGroup().addTo(map);
+// Place names drawn above the coverage map (labels-only tiles), so towns stay readable at any opacity;
+// the outlines go above both. Panes: coverage image 400, place names 420, outlines 440, pins 600.
+map.createPane("coverage"); map.getPane("coverage").style.zIndex = 400; map.getPane("coverage").style.pointerEvents = "none";
+map.createPane("placeNames"); map.getPane("placeNames").style.zIndex = 420; map.getPane("placeNames").style.pointerEvents = "none";
+map.createPane("outlines"); map.getPane("outlines").style.zIndex = 440; map.getPane("outlines").style.pointerEvents = "none";
+// Outlines use SVG, not the map's canvas: canvas lines added after their layer is switched on (the
+// outline data arrives a moment later) weren't painted until the map moved.
+const outlineRenderer = L.svg({ pane: "outlines" });
+const placeNames = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+  { pane: "placeNames", maxZoom: 19, attribution: "Labels © Esri" }).addTo(map);
 const otherPins = L.layerGroup().addTo(map);   // locations that are not the study site
 // ---------------------------------------------------------------- Maidenhead grid
 function maidenhead(lat, lon, len = 6) {
@@ -212,12 +221,33 @@ function drawGrid() {
   }
 }
 map.on("moveend zoomend overlayadd", drawGrid);
-const layersCtl = L.control.layers(bases, { "Solid range ring": ringSolid, "Usable range ring": ringUsable, "Other locations": otherPins, "Grid squares (Maidenhead)": gridLayer }, { position: "topright" }).addTo(map);
-map.on("overlayadd overlayremove", syncRingChecks);
-function syncRingChecks() {
-  $("#ring-solid").checked = map.hasLayer(ringSolid);
-  $("#ring-usable").checked = map.hasLayer(ringUsable);
+const layersCtl = L.control.layers(bases, { "Place names above coverage": placeNames, "Other locations": otherPins, "Grid squares (Maidenhead)": gridLayer }, { position: "topright", collapsed: false }).addTo(map);
+// The layer list opens from the header's Layers button (easy to find) rather than a small map icon.
+const layersBox = layersCtl.getContainer();
+layersBox.classList.add("layers-panel"); layersBox.hidden = true;
+$("#btn-layers").onclick = (e) => {
+  e.stopPropagation();
+  layersBox.hidden = !layersBox.hidden;
+  $("#btn-layers").classList.toggle("active", !layersBox.hidden);
+};
+document.addEventListener("click", (e) => {
+  if (!layersBox.hidden && !e.target.closest(".layers-panel, #btn-layers")) { layersBox.hidden = true; $("#btn-layers").classList.remove("active"); }
+});
+// Pins for locations that aren't in the study: shown while you pick sites, hidden while a study is on
+// the map (unless you turn them on, which is remembered). The study's own sites always show.
+const OTHER_KEY = "propmap.otherPinsInStudy";
+let pinsQuiet = false;   // Leaflet's layer menu reports our own add/remove as overlay events too
+function setOtherPins(on, remember) {
+  pinsQuiet = true;
+  on ? otherPins.addTo(map) : otherPins.remove();
+  pinsQuiet = false;
+  if (remember && study) localStorage.setItem(OTHER_KEY, on ? "show" : "hide");
+  const cb = $("#other-pins"); if (cb) cb.checked = on;
+  layersCtl._update?.();
 }
+$("#other-pins").addEventListener("change", (e) => setOtherPins(e.target.checked, true));
+const otherPinsForStudy = () => setOtherPins(localStorage.getItem(OTHER_KEY) === "show", false);
+map.on("overlayadd overlayremove", (e) => { if (e.layer === otherPins && !pinsQuiet) setOtherPins(e.type === "overlayadd", true); });
 L.control.scale({ imperial: true }).addTo(map);
 // Extra view buttons under the +/- zoom control.
 const ViewControl = L.Control.extend({
@@ -449,28 +479,47 @@ function drawMarkers() {
   markers = {};
   for (const s of sites) {
     const tx = isTx(s);
-    const m = L.marker([s.lat, s.lon], { icon: markerIcon(s), draggable: true, title: s.name, zIndexOffset: tx ? 1000 : 0 }).addTo(tx ? map : otherPins);
+    const m = L.marker([s.lat, s.lon], { icon: markerIcon(s), draggable: false, title: s.name, zIndexOffset: tx ? 1000 : 0 }).addTo(tx ? map : otherPins);
     m.bindTooltip(s.name, { direction: "top", offset: [0, tx ? -14 : -20], permanent: tx, className: tx ? "tx-label" : "" });
     m.bindPopup(() => {
       const d = document.createElement("div");
       d.innerHTML = `<b>${esc(s.name)}</b>${s.notes ? `<br><i>${esc(s.notes)}</i>` : ""}<br><span class="meta">${esc(siteMeta(s))}</span><br>${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}
-        <div class="popup-actions"><button data-a="cov">▶ Run coverage from here</button>${tx ? "" : `<button data-a="add" title="Add to the current study as another site of the same system">＋ Add to this study</button>`}<button data-a="pf">⟋ Path profile from here</button><button data-a="edit">✎ Edit location</button></div>`;
+        <div class="popup-actions"><button data-a="cov">▶ Run coverage from here</button>${tx ? "" : `<button data-a="add" title="Add to the current study as another site of the same system">＋ Add to this study</button>`}<button data-a="pf">⟋ Path profile from here</button><button data-a="move" title="Unlock this pin so you can drag it to a new spot">✥ Move pin</button><button data-a="edit">✎ Edit location</button></div>`;
       d.querySelector('[data-a="cov"]').onclick = () => { m.closePopup(); setStudy([s.id]); runCoverage(); };
       d.querySelector('[data-a="add"]')?.addEventListener("click", () => { m.closePopup(); setStudy([...studyIds, s.id]); });
       d.querySelector('[data-a="edit"]').onclick = () => { m.closePopup(); openEditor(s); };
+      d.querySelector('[data-a="move"]').onclick = () => { m.closePopup(); m.dragging.enable(); status(`Drag ${s.name} to its new spot`, "", 6000); };
       d.querySelector('[data-a="pf"]').onclick = () => { m.closePopup(); setTool("profile"); profileClick({ lat: s.lat, lon: s.lon }, s); };
       return d;
     }, { offset: [0, tx ? -6 : -16] });
     m.on("dblclick", (e) => { L.DomEvent.stop(e); if (tool !== "profile") { m.closePopup(); openEditor(s); } });
     m.on("click", () => { if (tool === "profile") { m.closePopup(); profileClick({ lat: s.lat, lon: s.lon }, s); } });
+    // pins are locked: "Move pin" in the popup unlocks one for a single drag, then it locks again
     m.on("dragend", async () => {
+      m.dragging.disable();
       const ll = m.getLatLng(); s.lat = +ll.lat.toFixed(6); s.lon = +ll.lng.toFixed(6);
       await api("PUT", "/api/sites", s); renderSites();
+      status(`${s.name} moved to ${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}`, "", 4000);
     });
     markers[s.id] = m;
   }
 }
 
+// Templates sorted by band (lowest frequency first) under a heading per band, then handheld →
+// mobile → base / node → repeater, then by power.
+const TPL_BANDS = [[26.9, 27.5, "CB (11 m)"], [28, 29.7, "10 m"], [50, 54, "6 m"], [144, 148, "2 m"], [151, 155, "MURS"],
+  [219, 225, "1.25 m"], [420, 450, "70 cm"], [462, 468, "GMRS / FRS"], [902, 928, "33 cm (900 MHz)"],
+  [1240, 1300, "23 cm"], [2300, 2500, "2.4 GHz"], [5650, 5925, "5.8 GHz"]];
+const tplBand = (f) => TPL_BANDS.find(([lo, hi]) => f >= lo && f <= hi)?.[2] ?? `${mhz4(f)} MHz`;
+const tplRole = (r) => (/handheld/i.test(r.name) ? 0 : /mobile/i.test(r.name) ? 1 : r.kind === "repeater" || /repeater/i.test(r.name) ? 3 : 2);
+function templateGroups(tpl) {
+  const sorted = [...tpl].sort((a, b) => (+a.freq_mhz - +b.freq_mhz) || (tplRole(a) - tplRole(b)) || (+a.power_w - +b.power_w) || a.name.localeCompare(b.name));
+  // order bands by their lowest frequency; keep each band's templates together even if a band spans a gap
+  const groups = new Map();
+  for (const r of sorted) { const k = tplBand(+r.freq_mhz); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+  for (const list of groups.values()) list.sort((a, b) => (tplRole(a) - tplRole(b)) || (+a.power_w - +b.power_w) || (+a.freq_mhz - +b.freq_mhz) || a.name.localeCompare(b.name));
+  return [...groups].map(([k, list]) => `<div class="tpl-band">${esc(k)}</div>${list.map(radioRow).join("")}`).join("");
+}
 function radioRow(r) {
   return `<div class="radio" data-id="${esc(r.id)}"><div class="grow"><div class="nm">${esc(r.name)}</div>
     <div class="meta">${esc(fmtMHz(r.freq_mhz))} · ${esc(r.power_w)} W · ${esc(r.gain_dbi ?? 0)} dBi · ${esc(r.loss_db ?? 0)} dB loss</div></div></div>`;
@@ -482,7 +531,7 @@ function renderRadios() {
   if (templatesOpen === null) templatesOpen = !mine.length;
   el.innerHTML = (mine.length ? mine.map(radioRow).join("") : `<div class="empty small-empty">No radios of your own yet. Start from a template below, or use <b>＋ Radio</b>.</div>`) +
     `<details class="templates" ${templatesOpen ? "open" : ""}><summary>Templates (${tpl.length}) <span class="meta">starting points; saving one makes your own copy</span></summary>
-      ${tpl.map(radioRow).join("")}
+      ${templateGroups(tpl)}
       <div class="row gap"><button class="small" id="btn-restore-tpl">Restore missing templates</button></div></details>`;
   el.querySelector("details").addEventListener("toggle", (e) => (templatesOpen = e.target.open));
   el.querySelectorAll(".radio").forEach((row) => (row.onclick = () => openRadioEditor(radios.find((r) => r.id === row.dataset.id))));
@@ -1023,7 +1072,20 @@ function thrHint() {
 }
 $("#r-thr").addEventListener("input", thrHint);
 let studySettings = null;
+// Studies live in the server's memory: a restart or update drops them. The rings and results are
+// still in the page, but the map image and hover readout are gone, so say so and offer the re-run.
+function studyGone() {
+  if (!study || study.gone) return;
+  study.gone = true;
+  overlay?.remove(); overlay = null;
+  $("#legend").innerHTML = "";
+  $("#btn-run").classList.add("stale");
+  $("#btn-run").title = "The server no longer has this study: run it again";
+  $("#stale-note").textContent = "The server was restarted, so this study's map is gone. Run it again.";
+  status("This study is no longer on the server (PropMap was restarted or updated; studies are kept in memory). Click ▶ Run coverage to redo it.", "err", 0);
+}
 function staleCheck() {
+  if (study?.gone) return;
   const stale = study && studySettings && JSON.stringify(readSettings()) !== studySettings;
   $("#stale-note").textContent = stale ? "Settings changed since the last study" : "";
   $("#btn-run2").textContent = study ? "▶ Re-run coverage" : "▶ Run coverage";
@@ -1064,62 +1126,93 @@ let studySites = [];       // the sites the shown study was computed for (for ri
 function clearStudy() {
   study = null;
   overlay?.remove(); overlay = null;
-  ringSolid.clearLayers(); ringUsable.clearLayers();
+  dropRingLines();
+  setOtherPins(true, false);
   for (const id of ["#legend", "#summary", "#verdict", "#matrix", "#by-dist", "#coord-sum", "#edge-note", "#ring-caption"]) { const e = $(id); if (e) e.innerHTML = ""; }
-  $("#btn-kmz").disabled = true; $("#btn-report").disabled = true;
+  $("#btn-kmz").disabled = true; $("#btn-report").disabled = true; $("#btn-save-study").disabled = true;
   viewCtl.cov.classList.add("leaflet-disabled");
 }
 async function runCoverage() {
   const on = sites.filter(isTx).map(effSite);
   if (!on.length) { showTab("study"); status("Pick a study site first", "err", 3000); return; }
   const st = readSettings();
-  clearStudy(); studySites = on;
+  // The current study stays on the map (coverage, outlines, pins, layer menu) while the new one
+  // computes; it is swapped out only when the new study arrives, and kept if the run fails.
   $("#btn-run").disabled = true;
   busy(st.auto_radius ? "Finding where coverage ends, then computing the study…" : `Computing coverage for ${on.length} site${on.length > 1 ? "s" : ""}…`,
-    `cov:${st.model.study_type}:${st.auto_radius ? "auto" : Math.round(st.radius_km)}:${st.resolution_m ?? "auto"}:${on.length}`);
+    `cov:${st.model.study_type}:${st.auto_radius ? "auto" : Math.round(st.radius_km)}:${st.resolution_m ?? "auto"}:${on.length}`, studyEstimate(on.length));
   try {
     const t = st.model.study_type;
     const classes = t === "signal" ? [] : st.classes;
     const modes = t === "signal" ? [] : t === "data" ? st.modes : st.modes.filter((m) => STUDY_MODES[t].includes(m.key));
-    study = await api("POST", "/api/coverage", { sites: on, model: st.model, rx: st.rx, radius_km: st.radius_km, auto_radius: st.auto_radius, units, resolution_m: st.resolution_m, classes, modes });
+    const next = await api("POST", "/api/coverage", { sites: on, model: st.model, rx: st.rx, radius_km: st.radius_km, auto_radius: st.auto_radius, units, resolution_m: st.resolution_m, classes, modes });
     busyDone();
+    showStudy(next, on, st);
     if (study.auto_radius) setMetric($("#s-radius"), study.radius_km);
     radiusPicks(); resPicks();
     status(`Done in ${study.elapsed_s} s · ${study.auto_radius ? `radius ${fmtDist(study.radius_km, 0)} (auto) · ` : ""}${study.width}×${study.height} cells @ ${fmtLen(study.resolution_m)}`, "", 5000);
-    const keep = $("#d-mode").value;
-    fillModeSelect();
-    $("#d-mode").value = keep;
-    if ($("#d-mode").value !== keep || !$("#d-mode").value || $("#d-mode").selectedOptions[0]?.disabled) $("#d-mode").value = "signal";
-    showOverlay(); showTab("display");
-    map.fitBounds(study.bounds, { padding: [20, 20] });
-    viewCtl.cov.classList.remove("leaflet-disabled");
-    $("#btn-kmz").disabled = false; $("#btn-report").disabled = false;
-    rememberStudy(on, st);
+    if (st.resolution_m && study.resolution_m > st.resolution_m * 1.15)
+      status(`Cells came out at ${fmtLen(study.resolution_m)}, not ${fmtLen(st.resolution_m)}: at ${fmtDist(study.radius_km, 0)} that is this server's limit (${maxCells.toLocaleString()} cells a study). For finer cells use a radius of ${fmtDist(radiusForRes(st.resolution_m), 1)} or less.`, "err", 12000);
+    api("GET", "/api/version").then((v) => { secPerMcell = v.sec_per_mcell || secPerMcell; resNote(); }).catch(() => {});
     studySettings = JSON.stringify(readSettings()); staleCheck();
   } catch (err) { status(err.message, "err", 6000); }
   finally { $("#btn-run").disabled = false; }
 }
+// Put a study on the map and in the Results tab (a fresh run, or a saved study opened again).
+function showStudy(next, on, st) {
+  if (!next.matrix?.length) { dropRingLines(); for (const id of ["#summary", "#verdict", "#matrix", "#by-dist", "#coord-sum", "#edge-note"]) { const e = $(id); if (e) e.innerHTML = ""; } }
+  study = next; studySites = on;
+  const keep = $("#d-mode").value;
+  fillModeSelect();
+  $("#d-mode").value = keep;
+  if ($("#d-mode").value !== keep || !$("#d-mode").value || $("#d-mode").selectedOptions[0]?.disabled) $("#d-mode").value = "signal";
+  showOverlay(); showTab("display"); otherPinsForStudy();
+  map.fitBounds(study.bounds, { padding: [20, 20] });
+  viewCtl.cov.classList.remove("leaflet-disabled");
+  $("#btn-kmz").disabled = false; $("#btn-report").disabled = false; $("#btn-save-study").disabled = false;
+  rememberStudy(on, st);
+}
 
+// Legend entries turned off (by position). They belong to one view: changing the view, the
+// floor, ceiling or band size starts with every band on again.
+let bandsOff = new Set(), bandsView = "";
 function displayQuery() {
-  const q = new URLSearchParams({ mode: $("#d-mode").value, step_db: num($("#d-step").value, 6) });
+  const sv = $("#d-step").value;
+  const q = new URLSearchParams({ mode: $("#d-mode").value, step_db: sv === "s" ? 6 : num(sv, 6) });
+  if (sv === "s") q.set("scale", "s");
   const mn = num($("#d-min").value), mx = num($("#d-max").value);
   if (mn != null) q.set("min_dbm", mn);
   if (mx != null) q.set("max_dbm", mx);
+  const view = (study?.id || "") + "?" + q.toString();
+  if (view !== bandsView) { bandsView = view; bandsOff = new Set(); }
+  if (bandsOff.size) q.set("hide", [...bandsOff].sort((a, b) => a - b).join(","));
   return q.toString();
+}
+function renderLegend(leg) {
+  $("#legend").innerHTML = leg.map((l, i) => `<button type="button" class="lg${l.hidden ? " off" : ""}" data-i="${i}" title="${l.hidden ? "Show" : "Hide"} this band on the map">` +
+    `<i style="background:${esc(l.color)}"></i>${esc(l.label)}${l.sub ? `<em>${esc(l.sub)}</em>` : ""}</button>`).join("") +
+    (leg.length > 1 ? `<div class="meta lg-hint">Click a band to hide or show it${bandsOff.size ? ` · <a href="#" id="lg-all">show all</a>` : ""}</div>` : "");
+  $("#legend").querySelectorAll("button.lg").forEach((b) => (b.onclick = () => {
+    const i = +b.dataset.i;
+    bandsOff.has(i) ? bandsOff.delete(i) : bandsOff.add(i);
+    showOverlay();
+  }));
+  const all = $("#lg-all"); if (all) all.onclick = (e) => { e.preventDefault(); bandsOff = new Set(); showOverlay(); };
 }
 
 async function showOverlay() {
   if (!study) return;
+  if (study.gone) return studyGone();
   if ($("#cmp-with").value) return showCompare();
   $("#cmp-hint").textContent = CMP_HINT;
   const q = displayQuery();
   const url = `/api/coverage/${study.id}.png?${q}`;
   if (overlay) overlay.setUrl(url);
-  else overlay = L.imageOverlay(url, study.bounds, { opacity: +$("#d-opacity").value, interactive: false }).addTo(map);
+  else overlay = L.imageOverlay(url, study.bounds, { opacity: +$("#d-opacity").value, interactive: false, pane: "coverage" }).addTo(map);
   overlay.setBounds(L.latLngBounds(study.bounds));
   try {
     const leg = await api("GET", `/api/coverage/${study.id}/legend?${q}`);
-    $("#legend").innerHTML = leg.map((l) => `<div class="lg"><i style="background:${esc(l.color)}"></i>${esc(l.label)}${l.sub ? `<em>${esc(l.sub)}</em>` : ""}</div>`).join("");
+    renderLegend(leg);
   } catch (err) { status(err.message, "err", 5000); }
   const MODE_HINTS = {
     signal: "Signal strength at a receiver with the receiver settings in Settings.",
@@ -1191,60 +1284,110 @@ function ringCell() {   // the first ring cell (distance table, edge note)
   const c = study.classes[0];
   return (study.modes.length && cellOf(c.key, study.modes[0].key)) || study.matrix[0];
 }
-// Ring colors: loud ones that topographic maps and the coverage ramp never use.
-// Ring colors, one per mode (loud ones that topographic maps and the coverage ramp never use);
-// the line says which ring: solid line = solid coverage, dashed = usable.
-const RING_COLORS = ["#ff1493", "#8f00ff", "#111111"];
-// The cells the rings describe: the selected matrix cell, else the handheld on each of the study's modes.
+// Coverage outlines ("rings"): for each chosen station type x mode, where coverage really reaches the
+// reliable target (solid) and 50% (dashed), traced from the study's tile reliabilities. One loud color
+// per pair, colors that topographic maps and the coverage ramp never use; each pair toggles on its own.
+// No greens, yellows, oranges or browns: those are the topographic map's own colors.
+const RING_COLORS = ["#ff1493", "#8f00ff", "#00c3ff", "#e00000", "#1a1aff", "#d500f9", "#111111", "#00e5c0",
+  "#ff66cc", "#5c00b8", "#0077ff", "#ff2a55", "#b000b5", "#7a5cff", "#c2185b", "#00a3a3"];
+const pairKey = (ck, mk) => `${ck}|${mk}`;
+// Each outline line (station type x mode x reliable/usable) is its own map layer, listed in the layer
+// menu and in the Results tab; whether it shows is simply whether that layer is on the map.
+const KINDS = [["reliable", "Reliable"], ["usable", "Usable"]];
+let ringLines = [], ringsQuiet = false;   // quiet: our own layer changes, not clicks in the layer menu   // [{ck, mk, kind, group, color, label, loaded}]
+const ringContours = new Map();   // study.id|pair -> outlines from the server
+const ringWanted = new Map();     // line key -> on/off, kept across re-runs
+function ringPairs() { return study.classes.flatMap((c) => study.modes.map((m) => [c.key, m.key])); }
+const ringColor = (ck, mk) => {
+  const i = ringPairs().findIndex(([c, m]) => c === ck && m === mk);
+  return RING_COLORS[Math.max(0, i) % RING_COLORS.length];
+};
+const lineKey = (l) => `${l.ck}|${l.mk}|${l.kind}`;
+function dropRingLines() {
+  ringsQuiet = true;
+  for (const l of ringLines) { layersCtl.removeLayer(l.group); l.group.remove(); }
+  ringsQuiet = false;
+  ringLines = [];
+  const el = $("#ring-caption"); if (el) el.innerHTML = "";
+}
+// The matrix cells with at least one line showing (for the "reaches the edge" note).
 function ringCells() {
-  const v = $("#d-mode").value;
-  if (v.startsWith("cm:")) { const [, ck, mk] = v.split(":"); const x = cellOf(ck, mk); return x ? [x] : []; }
-  const c = study.classes[0];
-  return study.modes.slice(0, RING_COLORS.length).filter((m) => !ringModesOff.has(m.key)).map((m) => cellOf(c.key, m.key)).filter(Boolean);
+  const on = new Set(ringLines.filter((l) => map.hasLayer(l.group)).map((l) => pairKey(l.ck, l.mk)));
+  return ringPairs().filter(([c, m]) => on.has(pairKey(c, m))).map(([c, m]) => cellOf(c, m)).filter(Boolean);
 }
-const ringColor = (mk) => RING_COLORS[Math.max(0, study.modes.findIndex((m) => m.key === mk)) % RING_COLORS.length];
+// After a study: one layer per line. The first station type starts on (both lines, every mode),
+// unless you'd already set a line on or off.
 function drawRings() {
-  ringSolid.clearLayers(); ringUsable.clearLayers();
-  if (!study?.matrix?.length) { $("#ring-caption").textContent = ""; return; }
-  ringChips();
-  const cells = ringCells(); if (!cells.length) return;
-  const c = study.classes.find((k) => k.key === cells[0].class);
-  cells.forEach((x, i) => {
-    const m = modeOf(x.mode), color = ringColor(x.mode);
-    const label = (kind, km) => `${cells.length > 1 ? "" : c.name + " · "}${m.name}: ${kind} ${edge(km) ? fmtDist(study.radius_km, 0) + "+" : fmtDist(km, 1)}`;
-    // labels spread so several modes don't stack: usable ones across the top, solid ones across the bottom
-    const ring = (group, km, kind, style) => {
-      const brg = ((kind === "usable" ? [0, 50, -50] : [180, 130, 230])[i]) * Math.PI / 180;
-      if (km < 0.3) return;
-      for (const s of studySites) {
-        // white casing under the colored line, so it reads on terrain, water and the coverage colors alike
-        L.circle([s.lat, s.lon], { radius: km * 1000, fill: false, interactive: false, color: "#fff", weight: style.weight + 3, opacity: 0.85 }).addTo(group);
-        L.circle([s.lat, s.lon], { radius: km * 1000, fill: false, interactive: false, ...style }).addTo(group);
-        const at = L.latLng(s.lat + (km / 111.2) * Math.cos(brg), s.lon + (km / (111.2 * Math.cos(s.lat * Math.PI / 180))) * Math.sin(brg));
-        // a plain marker, not a permanent tooltip: those leave their labels behind when the group is cleared
-        L.marker(at, { interactive: false, keyboard: false, zIndexOffset: 600, icon: L.divIcon({ className: "ring-label-icon", iconSize: [0, 0],
-          html: `<span class="ring-label" style="color:${color}">${esc(label(kind, km))}</span>` }) }).addTo(group);
-      }
-    };
-    ring(ringUsable, x.usable_km, "usable", { color, weight: 3, dashArray: "10 7" });
-    ring(ringSolid, x.solid_km, "reliable", { color, weight: 3 });
-  });
-}
-// Results: one chip per mode (in its ring color) to show or hide that mode's rings.
-function ringChips() {
-  const v = $("#d-mode").value, el = $("#ring-caption");
-  if (v.startsWith("cm:")) {   // a matrix cell is selected: the rings are that cell's
-    const [, ck, mk] = v.split(":");
-    el.innerHTML = `Rings: ${esc(study.classes.find((k) => k.key === ck)?.name ?? "")} · <b style="color:${ringColor(mk)}">${esc(modeOf(mk).name)}</b>`;
-    return;
+  dropRingLines();
+  if (!study?.matrix?.length || study.gone) return;
+  const c0 = study.classes[0]?.key;
+  ringsQuiet = true;
+  for (const [ck, mk] of ringPairs()) {
+    const c = study.classes.find((k) => k.key === ck), m = modeOf(mk), color = ringColor(ck, mk);
+    for (const [kind, kname] of KINDS) {
+      const l = { ck, mk, kind, color, group: L.layerGroup(), loaded: false, label: `${c.name} · ${m.name} · ${kname.toLowerCase()}` };
+      ringLines.push(l);
+      layersCtl.addOverlay(l.group, `<span class="ring-li" style="--c:${color}"><i class="${kind}"></i>${esc(l.label)}</span>`);
+      const want = ringWanted.has(lineKey(l)) ? ringWanted.get(lineKey(l)) : ck === c0;
+      if (want) l.group.addTo(map);
+    }
   }
-  const ms = study.modes.slice(0, RING_COLORS.length);
-  el.innerHTML = `Rings for ${esc(study.classes[0]?.name ?? "")}: <span class="chips ring-chips">` + ms.map((m) =>
-    `<button type="button" data-k="${esc(m.key)}" class="${ringModesOff.has(m.key) ? "" : "on"}" style="--c:${ringColor(m.key)}">${esc(m.name)}</button>`).join("") + "</span>";
-  el.querySelectorAll("button").forEach((b) => (b.onclick = () => {
-    ringModesOff.has(b.dataset.k) ? ringModesOff.delete(b.dataset.k) : ringModesOff.add(b.dataset.k);
-    drawRings(); renderEdge();
-  }));
+  ringsQuiet = false;
+  ringTable();
+  ringLines.filter((l) => map.hasLayer(l.group)).forEach(loadLine);
+}
+async function loadLine(l) {
+  if (l.loaded || !study) return;
+  l.loaded = true;
+  const sid = study.id, k = `${sid}|${pairKey(l.ck, l.mk)}`;
+  if (!ringContours.has(k)) {
+    try { ringContours.set(k, await api("GET", `/api/coverage/${sid}/contours?cls=${encodeURIComponent(l.ck)}&mode=${encodeURIComponent(l.mk)}`)); }
+    catch { l.loaded = false; return; }
+  }
+  if (!ringLines.includes(l)) return;   // a newer study took over
+  const lines = ringContours.get(k)[l.kind];
+  if (!lines?.length) return;
+  const style = l.kind === "usable" ? { color: l.color, weight: 3.5, dashArray: "9 7", lineCap: "butt" } : { color: l.color, weight: 4 };
+  // dark halo, then a white casing, under the colored line: it reads on terrain, water, towns and the
+  // coverage colors alike (the casing stays solid under dashed lines, so the dashes don't vanish)
+  L.polyline(lines, { interactive: false, color: "#000", weight: style.weight + 6, opacity: 0.45, smoothFactor: 1.5, renderer: outlineRenderer }).addTo(l.group);
+  L.polyline(lines, { interactive: false, color: "#fff", weight: style.weight + 3, opacity: 1, smoothFactor: 1.5, renderer: outlineRenderer }).addTo(l.group);
+  L.polyline(lines, { interactive: false, smoothFactor: 1.5, renderer: outlineRenderer, ...style }).addTo(l.group);
+  // one label, on the outline's northernmost point (usable) or southernmost (reliable)
+  const at = lines.flat().reduce((a, b) => ((l.kind === "usable" ? b[0] > a[0] : b[0] < a[0]) ? b : a));
+  L.marker(at, { interactive: false, keyboard: false, zIndexOffset: 600, icon: L.divIcon({ className: "ring-label-icon", iconSize: [0, 0],
+    html: `<span class="ring-label" style="color:${l.color}">${esc(l.label)}</span>` }) }).addTo(l.group);
+}
+map.on("overlayadd overlayremove", (e) => {
+  if (ringsQuiet) return;
+  const l = ringLines.find((x) => x.group === e.layer); if (!l) return;
+  ringWanted.set(lineKey(l), e.type === "overlayadd");
+  if (e.type === "overlayadd") loadLine(l);
+  ringTable(); renderEdge();
+});
+function setLine(l, on) {
+  ringWanted.set(lineKey(l), on);
+  ringsQuiet = true;
+  if (on) { l.group.addTo(map); loadLine(l); } else l.group.remove();
+  ringsQuiet = false;
+  layersCtl._update?.();   // keep the layer menu's checkboxes in step
+  ringTable(); renderEdge();
+}
+// Results: a row per station type x mode in its color, with its own Reliable and Usable switches.
+function ringTable() {
+  const el = $("#ring-caption"); if (!el || !ringLines.length) return;
+  const rows = ringPairs().map(([ck, mk]) => {
+    const ls = KINDS.map(([kind]) => ringLines.find((l) => l.ck === ck && l.mk === mk && l.kind === kind));
+    const c = study.classes.find((k) => k.key === ck), m = modeOf(mk);
+    return `<tr><td><span class="ring-li" style="--c:${ls[0].color}">${esc(c.name)} · ${esc(m.name)}</span></td>` +
+      ls.map((l) => `<td><input type="checkbox" data-l="${esc(lineKey(l))}" ${map.hasLayer(l.group) ? "checked" : ""} aria-label="${esc(l.label)}"></td>`).join("") + "</tr>";
+  });
+  const allOn = (kind) => ringLines.filter((l) => l.kind === kind).every((l) => map.hasLayer(l.group));
+  el.innerHTML = `<table class="ring-table"><thead><tr><th>Coverage outlines</th>` +
+    KINDS.map(([kind, kname]) => `<th><label title="All ${kname.toLowerCase()} lines on or off"><span>${kname}</span><span class="ring-li" style="--c:#3a4250"><i class="${kind}"></i></span><input type="checkbox" data-all="${kind}" ${allOn(kind) ? "checked" : ""}></label></th>`).join("") +
+    `</tr></thead><tbody>${rows.join("")}</tbody></table>`;
+  el.querySelectorAll("input[data-l]").forEach((b) => (b.onchange = () => setLine(ringLines.find((l) => lineKey(l) === b.dataset.l), b.checked)));
+  el.querySelectorAll("input[data-all]").forEach((b) => (b.onchange = () => ringLines.filter((l) => l.kind === b.dataset.all).forEach((l) => setLine(l, b.checked))));
 }
 
 function renderCellDetail() {
@@ -1280,34 +1423,61 @@ function renderSummary() {
     <p class="hint">Cells ${fmtLen(study.resolution_m)} · terrain z${study.dem_zoom} · ${study.elapsed_s} s</p>`;
 }
 ["#d-mode", "#d-min", "#d-max", "#d-step"].forEach((s) => $(s).addEventListener("change", showOverlay));
-$("#ring-solid").addEventListener("change", (e) => (e.target.checked ? ringSolid.addTo(map) : ringSolid.remove()));
-$("#ring-usable").addEventListener("change", (e) => (e.target.checked ? ringUsable.addTo(map) : ringUsable.remove()));
 $("#d-opacity").addEventListener("input", () => overlay && overlay.setOpacity(+$("#d-opacity").value));
 $("#btn-kmz").onclick = () => { if (study) location.href = `/api/coverage/${study.id}.kmz?${displayQuery()}`; };
 
-// hover readout
-let hoverTimer, hoverSeq = 0;
-map.on("mousemove", (e) => {
-  const ro = $("#readout");
-  const ll = `${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)} · ${maidenhead(e.latlng.lat, e.latlng.lng, 8)}`;
-  ro.style.display = "block"; ro.textContent = ll;
-  clearTimeout(hoverTimer);
-  if (!study) return;
+// Hover readout: a box that follows the cursor (flipping away from the map's edges) with the
+// coordinates at once and the study's levels a moment later. Listens on the map's own element, so
+// it keeps working over pins, outlines and labels, and drops any answer for a spot already left.
+let hoverTimer, hoverSeq = 0, hoverAbort = null, hoverPt = null;
+function placeReadout(x, y) {
+  const ro = $("#readout"), box = $("#mapwrap").getBoundingClientRect();
+  const w = ro.offsetWidth, h = ro.offsetHeight, gap = 18;
+  let left = x + gap, top = y + gap;
+  if (left + w > box.width - 6) left = x - gap - w;
+  if (top + h > box.height - 40) top = y - gap - h;   // keep clear of the scale bar and attribution
+  ro.style.left = Math.max(6, left) + "px"; ro.style.top = Math.max(6, top) + "px";
+}
+function hoverAt(ev) {
+  if (ev.target.closest?.(".leaflet-control, .leaflet-popup")) { hideReadout(); return; }
+  const ro = $("#readout"), box = $("#mapwrap").getBoundingClientRect();
+  const x = ev.clientX - box.left, y = ev.clientY - box.top;
+  const ll = map.containerPointToLatLng([x, y]);
+  const head = `${ll.lat.toFixed(5)}, ${ll.lng.toFixed(5)} · ${maidenhead(ll.lat, ll.lng, 8)}`;
+  hoverPt = [x, y];
+  ro.style.display = "block";
+  ro.textContent = head;   // levels are added below once they arrive
+  placeReadout(x, y);
+  clearTimeout(hoverTimer); hoverAbort?.abort();
+  if (!study || study.gone) return;
+  const sid = study.id;
   hoverTimer = setTimeout(async () => {
     const seq = ++hoverSeq;
+    hoverAbort = new AbortController();
     try {
-      const r = await api("GET", `/api/coverage/${study.id}/at?lat=${e.latlng.lat}&lon=${e.latlng.lng}`);
-      if (seq !== hoverSeq) return;
+      const res = await fetch(`/api/coverage/${sid}/at?lat=${ll.lat}&lon=${ll.lng}`, { signal: hoverAbort.signal });
+      if (res.status === 404) { studyGone(); return; }
+      const r = await res.json();
+      if (seq !== hoverSeq || ro.style.display === "none") return;
       const lines = (r.values || []).slice(0, 5).map((v) => `${v.name.padEnd(14).slice(0, 14)} ${v.dbm.toFixed(1).padStart(7)} dBm  ${v.s.padEnd(13)} ${v.uv < 1 ? v.uv.toFixed(2) : v.uv.toFixed(1)} µV`);
       if (r.modes?.length) {
-        lines.push("".padEnd(15) + r.modes[0].classes.map((c) => c.name.padEnd(11)).join(""));
-        for (const m of r.modes) lines.push(m.name.padEnd(15) + m.classes.map((c) => `${c.ok ? "✓" : "✗"} ${c.reliability != null ? Math.round(c.reliability * 100) + "%" : (c.margin_db >= 0 ? "+" : "") + c.margin_db.toFixed(0) + " dB"}`.padEnd(11)).join(""));
+        // station-type names wrap onto a second header line (word by word) so every column keeps its width
+        const wrap = (n) => { const w = n.split(" "); let a = w.shift(); while (w.length && (a + " " + w[0]).length <= 10) a += " " + w.shift(); return [a.slice(0, 10), w.join(" ").slice(0, 10)]; };
+        const heads = r.modes[0].classes.map((c) => wrap(c.name));
+        lines.push("".padEnd(15) + heads.map((h) => h[0].padEnd(11)).join(""));
+        if (heads.some((h) => h[1])) lines.push("".padEnd(15) + heads.map((h) => h[1].padEnd(11)).join(""));
+        for (const m of r.modes) lines.push(m.name.slice(0, 14).padEnd(15) + m.classes.map((c) => `${c.ok ? "✓" : "✗"} ${c.reliability != null ? Math.round(c.reliability * 100) + "%" : (c.margin_db >= 0 ? "+" : "") + c.margin_db.toFixed(0) + " dB"}`.padEnd(11)).join(""));
       }
-      ro.textContent = [ll, ...lines].join("\n");
+      if (!res.ok) return;
+      ro.textContent = lines.length ? [head, ...lines].join("\n") : head;
+      placeReadout(...hoverPt);
     } catch {}
-  }, 120);
-});
-map.on("mouseout", () => ($("#readout").style.display = "none"));
+  }, 60);
+}
+function hideReadout() { clearTimeout(hoverTimer); hoverAbort?.abort(); $("#readout").style.display = "none"; }
+map.getContainer().addEventListener("mousemove", hoverAt);
+map.getContainer().addEventListener("mouseleave", hideReadout);
+map.on("movestart zoomstart", hideReadout);
 
 // ---------------------------------------------------------------- path profile
 function clearProfilePoints() {
@@ -1327,10 +1497,22 @@ function profileClick(pt, site) {
   pf.pts.push(L.circleMarker([pt.lat, pt.lon], { radius: 6, color: "#111", weight: 2, fillColor: "#fff", fillOpacity: 1 }).addTo(map));
   if (!pf.a) { pf.a = ep; status("Now click the other end", "", 0); return; }
   pf.b = ep;
+  finishProfile();
+}
+function finishProfile() {
   pf.line = L.polyline([[pf.a.lat, pf.a.lon], [pf.b.lat, pf.b.lon]], { color: "#111", weight: 2, dashArray: "6 5" }).addTo(map);
-  setTool(null); status("");
+  if (tool === "profile") setTool(null);
+  status("");
   setMetric($("#pf-ha"), pf.a.height_m); setMetric($("#pf-hb"), pf.b.height_m);
   runProfile();
+}
+// A profile between two known points (Links results and the like): no clicking, no double-click guard.
+function profileBetween(a, b) {
+  clearProfilePoints();
+  const mk = (p) => L.circleMarker([p.lat, p.lon], { radius: 6, color: "#111", weight: 2, fillColor: "#fff", fillOpacity: 1 }).addTo(map);
+  pf.pts.push(mk(a), mk(b));
+  pf.a = a; pf.b = b;
+  finishProfile();
 }
 async function runProfile() {
   if (!pf.a || !pf.b) return;
@@ -1448,7 +1630,7 @@ async function showCompare() {
   try {
     const r = await api("GET", `/api/compare?${q}`);
     const url = `/api/compare.png?${q}`;
-    if (overlay) overlay.setUrl(url); else overlay = L.imageOverlay(url, r.bounds, { opacity: +$("#d-opacity").value, interactive: false }).addTo(map);
+    if (overlay) overlay.setUrl(url); else overlay = L.imageOverlay(url, r.bounds, { opacity: +$("#d-opacity").value, interactive: false, pane: "coverage" }).addTo(map);
     overlay.setBounds(L.latLngBounds(r.bounds));
     $("#legend").innerHTML = r.legend.map((l) => `<div class="lg"><i style="background:${esc(l.color)}"></i>${esc(l.label)}</div>`).join("");
     const net = r.gained_km2 - r.lost_km2;
@@ -1478,27 +1660,67 @@ function linkSets() {
   for (const id of ["#lk-a", "#lk-b"]) { const v = $(id).value; $(id).innerHTML = opts; if (v) $(id).value = v; }
   if (!$("#lk-b").value || $("#lk-b").value === $("#lk-a").value) $("#lk-b").selectedIndex = Math.min(1, sites.length - 1);
   lkPairSync();
+  $("#lk-assume").innerHTML = linksAssume();
   $("#lk-mode").innerHTML = readModes().map((m) => `<option value="${m.key}">${esc(m.name)} (needs ${m.required_dbm} dBm)</option>`).join("");
 }
 
 let linkData = null;
+// Each location in a link check can have its own radio (remembered in this browser); unset ones use
+// the Study tab's radio. Antenna heights always come from the location.
+const lkRadios = JSON.parse(localStorage.getItem("propmap.linkRadios") || "{}");
+function linkSite(s) {
+  const e = effSite(s), r = radios.find((x) => x.id === lkRadios[s.id]);
+  if (!r) return { ...e, radio: txRadio()?.name || "Study tab radio" };
+  return { id: e.id, name: e.name, group: e.group, color: e.color, lat: e.lat, lon: e.lon, height_m: e.height_m, radio: r.name,
+    freq_mhz: num(r.freq_mhz) ?? e.freq_mhz, power_w: num(r.power_w, 0), gain_dbi: num(r.gain_dbi, 0), loss_db: num(r.loss_db, 0),
+    duplexer_db: r.kind === "repeater" ? num(r.duplexer_db, 0) : 0 };
+}
+function linkSetSites() {
+  const sel = $("#lk-set").value;
+  if (sel === "pair") return [sites.find((x) => x.id === $("#lk-a").value), sites.find((x) => x.id === $("#lk-b").value)].filter(Boolean);
+  return sel === "tx" ? sites.filter(isTx) : sel === "all" ? sites : sites.filter((s) => "g:" + (s.group || "Ungrouped") === sel);
+}
+function linksAssume() {
+  const r = txRadio(), e = effSite({ id: null, lat: 0, lon: 0 });
+  return `Study tab radio = ${r ? esc(r.name) : "the Study tab's transmitter"} (${fmtMHz(e.freq_mhz)} · ${e.power_w} W). ` +
+    `Antenna heights come from each location. Each direction is worked out at the transmitting radio's frequency.`;
+}
+function renderLinkRadios() {
+  const list = linkSetSites().slice(0, 40);
+  const mine = radios.filter((r) => !r.template), tpl = radios.filter((r) => r.template);
+  const opt = (r) => `<option value="${esc(r.id)}">${esc(r.name)} · ${mhz4(r.freq_mhz)} · ${r.power_w} W</option>`;
+  const opts = `<option value="">Study tab radio</option>` + (mine.length ? `<optgroup label="My radios">${mine.map(opt).join("")}</optgroup>` : "") +
+    `<optgroup label="Templates">${[...tpl].sort((a, b) => +a.freq_mhz - +b.freq_mhz || a.name.localeCompare(b.name)).map(opt).join("")}</optgroup>`;
+  $("#lk-radios").innerHTML = list.length ? `<div class="lk-radios-h">Radio at each location</div>` + list.map((x) =>
+    `<label class="lk-radio"><span>${esc(x.name)}</span><select data-id="${esc(x.id)}">${opts}</select></label>`).join("") : "";
+  $("#lk-radios").querySelectorAll("select").forEach((el) => {
+    el.value = lkRadios[el.dataset.id] || ""; if (el.value !== (lkRadios[el.dataset.id] || "")) el.value = "";
+    el.onchange = () => {
+      if (el.value) lkRadios[el.dataset.id] = el.value; else delete lkRadios[el.dataset.id];
+      localStorage.setItem("propmap.linkRadios", JSON.stringify(lkRadios));
+    };
+  });
+}
 function lkPairSync() {
   const pair = $("#lk-set").value === "pair";
   $("#lk-a-l").hidden = $("#lk-b-l").hidden = !pair;
   $("#lk-hint").textContent = pair ? "Shows the link both ways here; the path profile has the terrain and Fresnel zone." : "Results open below the map. Click a link for its path profile.";
   if (!pair) $("#lk-pair").innerHTML = "";
+  renderLinkRadios();
 }
+$("#lk-a").addEventListener("change", renderLinkRadios);
+$("#lk-b").addEventListener("change", renderLinkRadios);
 $("#lk-set").addEventListener("change", lkPairSync);
 $("#btn-links").onclick = async () => {
   const sel = $("#lk-set").value;
   if (sel === "pair") return checkPair();
-  const list = (sel === "tx" ? sites.filter(isTx) : sel === "all" ? sites : sites.filter((s) => "g:" + (s.group || "Ungrouped") === sel)).map(effSite);
+  const list = linkSetSites().map(linkSite);
   if (list.length < 2) { status("Pick a set with at least two locations", "err", 3000); return; }
   const m = readModes().find((x) => x.key === $("#lk-mode").value);
   $("#btn-links").disabled = true; busy(`Checking ${list.length * (list.length - 1) / 2} links…`, `links:${list.length}`);
   try {
     linkData = await api("POST", "/api/links", { sites: list, model: readSettings().model, required_dbm: m.required_dbm });
-    linkData.list = list; linkData.modeName = m.name;
+    linkData.list = list; linkData.modeName = m.name; linkData.assume = linksAssume();
     busyDone(); renderLinks(); status("");
   } catch (err) { status(err.message, "err", 6000); }
   finally { $("#btn-links").disabled = false; }
@@ -1507,7 +1729,7 @@ async function checkPair() {
   const a = sites.find((x) => x.id === $("#lk-a").value), b = sites.find((x) => x.id === $("#lk-b").value);
   if (!a || !b || a === b) { status("Pick two different locations", "err", 3000); return; }
   const m = readModes().find((x) => x.key === $("#lk-mode").value);
-  const ea = effSite(a), eb = effSite(b);
+  const ea = linkSite(a), eb = linkSite(b);
   $("#btn-links").disabled = true; busy("Checking the link…", "link");
   try {
     const d = await api("POST", "/api/links", { sites: [ea, eb], model: readSettings().model, required_dbm: m.required_dbm });
@@ -1518,11 +1740,13 @@ async function checkPair() {
     const verdict = !isFinite(worst) ? "" : worst >= 20 ? "Solid link." : worst >= 10 ? "Good link." : worst >= 0 ? "Works, but may fade." : "Won't work reliably.";
     $("#lk-pair").innerHTML = `<div class="cls on"><div class="cls-h"><b>${esc(a.name)} ↔ ${esc(b.name)}</b></div>
       <div class="meta">${fmtDist(l.distance_km, 1)} · path loss ${l.loss_db} dB · ${esc(l.path)} path · ${esc(m.name)} needs ${d.need_dbm} dBm</div>
+      ${[[a, ea], [b, eb]].map(([x, e]) => `<div class="meta"><b>${esc(x.name)}</b>: ${esc(e.radio)} · ${fmtMHz(e.freq_mhz)} · ${e.power_w} W · ${e.gain_dbi} dBi · ${e.loss_db} dB loss · ${fmtLen(e.height_m)} antenna</div>`).join("")}
+      ${Math.abs(ea.freq_mhz - eb.freq_mhz) > 0.1 * Math.min(ea.freq_mhz, eb.freq_mhz) ? `<div class="meta bad">The two radios are on different bands: each direction is worked out at its transmitter's frequency, but they couldn't talk to each other.</div>` : ""}
       <table class="bydist"><thead><tr><th>Direction</th><th>Received</th><th>Margin</th></tr></thead><tbody>
       ${row(a.name, b.name, l.ab_dbm, l.ab_margin)}${row(b.name, a.name, l.ba_dbm, l.ba_margin)}</tbody></table>
       <div style="margin-top:4px"><b>${verdict}</b></div>
       <div class="row gap" style="margin-top:6px"><button class="small" id="lk-pf">Show path profile</button></div></div>`;
-    $("#lk-pf").onclick = () => { clearProfilePoints(); profileClick({ lat: ea.lat, lon: ea.lon }, ea); profileClick({ lat: eb.lat, lon: eb.lon }, eb); };
+    $("#lk-pf").onclick = () => profileBetween(endpoint({ lat: ea.lat, lon: ea.lon }, ea), endpoint({ lat: eb.lat, lon: eb.lon }, eb));
   } catch (err) { status(err.message, "err", 6000); }
   finally { $("#btn-links").disabled = false; }
 }
@@ -1535,13 +1759,13 @@ function renderLinks() {
   const cell = {};
   for (const l of d.links) { cell[`${l.a},${l.b}`] = { l, mg: l.ab_margin, dbm: l.ab_dbm }; cell[`${l.b},${l.a}`] = { l, mg: l.ba_margin, dbm: l.ba_dbm }; }
   $("#lk-title").textContent = `Links · ${d.modeName}`;
-  $("#lk-sub").textContent = `Row transmits, column receives. Cell = fade margin over ${d.need_dbm} dBm${d.noise_db ? ` (incl. +${d.noise_db} dB noise)` : ""}.`;
+  $("#lk-sub").innerHTML = `Row transmits, column receives. Cell = fade margin over ${d.need_dbm} dBm${d.noise_db ? ` (incl. +${d.noise_db} dB noise)` : ""}.<br>${d.assume}`;
   $("#lk-table").innerHTML = `<table class="links"><thead><tr><th></th>${d.sites.map((s) => `<th>${esc(s.name)}</th>`).join("")}</tr></thead><tbody>
     ${d.sites.map((a, i) => `<tr><th>${esc(a.name)}</th>${d.sites.map((b, j) => {
       if (i === j) return `<td class="self"></td>`;
       const c = cell[`${i},${j}`];
       if (!c) return `<td class="self">—</td>`;
-      const t = `${a.name} → ${b.name}\n${fmtDist(c.l.distance_km, 1)} · loss ${c.l.loss_db} dB · ${c.l.path} path` + (c.dbm != null ? `\nreceived ${c.dbm} dBm` : "\n(no TX power set)");
+      const t = `${a.name} (${d.list[i].radio}) → ${b.name} (${d.list[j].radio})\n${fmtDist(c.l.distance_km, 1)} · loss ${c.l.loss_db} dB · ${c.l.path} path` + (c.dbm != null ? `\nreceived ${c.dbm} dBm` : "\n(no TX power set)");
       return `<td data-i="${i}" data-j="${j}" style="background:${marginColor(c.mg)}" title="${esc(t)}">${c.mg == null ? "—" : (c.mg >= 0 ? "+" : "") + c.mg.toFixed(0)}${c.l.path === "clear" ? " ◦" : ""}</td>`;
     }).join("")}</tr>`).join("")}</tbody></table>
     <p class="hint">◦ = clear line of sight with 60% Fresnel clearance. Green ≥ +10 dB is a solid link; yellow 0 … +10 dB works but may fade; orange/red won't work reliably. Hover a cell for distance and loss.</p>`;
@@ -1550,7 +1774,7 @@ function renderLinks() {
     const a = d.list[+td.dataset.i], b = d.list[+td.dataset.j];
     $("#links-drawer").hidden = true;
     clearProfilePoints();
-    profileClick({ lat: a.lat, lon: a.lon }, a); profileClick({ lat: b.lat, lon: b.lon }, b);
+    profileBetween(endpoint({ lat: a.lat, lon: a.lon }, a), endpoint({ lat: b.lat, lon: b.lon }, b));
   }));
 }
 $("#lk-close").onclick = () => ($("#links-drawer").hidden = true);
@@ -1669,14 +1893,20 @@ const RADIUS_PICKS = () => (imp() ? [25, 50, 75, 100, 150].map((m) => [m, m / MI
 const RADIUS_RANGE = () => (imp() ? { min: 5, max: 150 } : { min: 5, max: 250 });
 function radiusPicks() {
   const r = $("#s-radius-range"), rg = RADIUS_RANGE();
+  // a picked cell size caps the radius at what this server can compute at that size, so the two
+  // sliders never promise a study that would come out coarser
+  const capR = maxRadiusUser();
   r.min = rg.min; r.max = rg.max; r.step = 5;
-  const cur = num($("#s-radius").value);
+  let cur = num($("#s-radius").value);
+  if (cur != null && capR && cur > capR) { cur = capR; $("#s-radius").value = capR; }
   if (cur != null) r.value = Math.min(rg.max, Math.max(rg.min, cur));
+  $("#s-radius-range").dataset.cap = capR || "";
   const pos = (v) => ((v - rg.min) / (rg.max - rg.min)) * 100;
   $("#s-radius-ticks").innerHTML = RADIUS_PICKS().map(([v]) => `<span style="left:${pos(v)}%">${v}</span>`).join("");
   $("#s-radius-auto").classList.toggle("on", autoRadius);
   $(".radius").classList.toggle("auto", autoRadius);
   const u = imp() ? "mi" : "km";
+  setTimeout(resNote);
   $("#s-radius-val").textContent = autoRadius
     ? (study?.auto_radius ? `auto · last ${fmtDist(study.radius_km, 0)}` : "auto")
     : `${r.value} ${u}`;
@@ -1685,6 +1915,44 @@ function radiusPicks() {
 // server's cell limit); the slider has five fixed cell sizes.
 const RES_STOPS = [30.48, 60.96, 152.4, 304.8, 402.336];
 const resLabel = (m) => (m > 400 ? (imp() ? "¼ mi" : "400 m") : imp() ? `${Math.round((m * FT) / 5) * 5} ft` : `${Math.round(m)} m`);
+// The server caps cells per study (PROPMAP_MAX_CELLS; 300,000 on the Raspberry Pi), so the finest
+// cell size depends on the radius: about the study's width / sqrt(cap). Say so before the run.
+let maxCells = 0, autoCells = 0, secPerMcell = 0;
+api("GET", "/api/version").then((v) => {
+  maxCells = v.max_cells || 0; autoCells = v.auto_cells || maxCells; secPerMcell = v.sec_per_mcell || 0;
+  radiusPicks(); resPicks();
+}).catch(() => {});
+// Largest radius (in the user's units, a multiple of 5) the picked cell size allows; null = no cap.
+function maxRadiusUser() {
+  const want = num($("#s-res").value);
+  if (!maxCells || want == null) return null;
+  const km = radiusForRes(want), u = imp() ? km * MI : km;
+  return Math.max(5, Math.floor(u / 5) * 5);
+}
+// How long a study should take on this server: its measured seconds per million cells per site,
+// times the cells the radius and cell size make, times the sites (plus the reach probe for auto radius).
+function studyEstimate(nsites) {
+  if (!secPerMcell) return null;
+  const want = num($("#s-res").value);
+  const km = autoRadius ? (want != null ? radiusForRes(want) : null) : radiusKm();
+  let cells;
+  if (want == null) cells = autoCells;
+  else cells = Math.min(maxCells, km ? ((2 * km * 1000) / want) ** 2 : maxCells);
+  return 2 + secPerMcell * (cells / 1e6) * Math.max(1, nsites) + (autoRadius ? 4 : 0);
+}
+const radiusKm = () => { const r = num($("#s-radius").value); return r == null ? null : (imp() ? r / MI : r); };
+const finestRes = (km) => (maxCells && km ? (2 * km * 1000) / Math.sqrt(maxCells) : 0);
+const radiusForRes = (m) => (maxCells ? (m * Math.sqrt(maxCells)) / 2000 : 0);
+function resNote() {
+  const el = $("#s-res-note"); if (!el) return;
+  const want = num($("#s-res").value);
+  const n = Math.max(1, sites.filter(isTx).length), est = studyEstimate(n);
+  const time = est ? ` About ${mmss(est)} to compute${n > 1 ? ` (${n} sites)` : ""}.` : "";
+  if (!maxCells) { el.textContent = time.trim(); return; }
+  if (want == null) { el.textContent = `Auto: about ${Math.round(Math.sqrt(autoCells))} × ${Math.round(Math.sqrt(autoCells))} cells, whatever the radius.${time}`; return; }
+  const cap = maxRadiusUser(), u = imp() ? "mi" : "km";
+  el.textContent = `${resLabel(want)} cells: radius up to ${cap} ${u} on this server (${maxCells.toLocaleString()} cells a study)${autoRadius ? "; the automatic radius stops there" : ""}.${time}`;
+}
 function resPicks() {
   const v = num($("#s-res").value), auto = v == null;
   const i = auto ? 2 : RES_STOPS.reduce((b, x, k) => (Math.abs(x - v) < Math.abs(RES_STOPS[b] - v) ? k : b), 0);
@@ -1693,11 +1961,14 @@ function resPicks() {
   $("#s-res-auto").classList.toggle("on", auto);
   $("#res-field").classList.toggle("auto", auto);
   $("#s-res-val").textContent = auto ? (study ? `auto · last ${fmtLen(study.resolution_m)}` : "auto") : resLabel(RES_STOPS[i]);
+  resNote();
 }
 $("#s-res-auto").onclick = () => { $("#s-res").value = num($("#s-res").value) == null ? RES_STOPS[+$("#s-res-range").value] : ""; resPicks(); staleCheck(); };
 $("#s-res-range").addEventListener("input", (e) => { $("#s-res").value = RES_STOPS[+e.target.value]; resPicks(); staleCheck(); });
 $("#s-radius-auto").onclick = () => { autoRadius = !autoRadius; radiusPicks(); staleCheck(); };
 $("#s-radius-range").addEventListener("input", (e) => {
+  const cap = maxRadiusUser();
+  if (cap && +e.target.value > cap) e.target.value = cap;   // past what the picked cell size allows
   autoRadius = false; $("#s-radius").value = e.target.value; radiusPicks(); staleCheck();
 });
 
@@ -1761,3 +2032,131 @@ function renderCoord() {
   await loadAll(true);
 })();
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (!$("#editor").hidden) $("#editor").hidden = true; else if (tool) setTool(null); } });
+
+// ---------------------------------------------------------------- account: menu, password, users
+let meUser = null;
+const modalOpen = (id) => { $(id).hidden = false; $(id).querySelector("input:not([hidden])")?.focus(); };
+document.querySelectorAll(".modal [data-close]").forEach((b) => (b.onclick = () => (b.closest(".modal").hidden = true)));
+document.querySelectorAll("#save-dialog, #pw-dialog, #users-dialog").forEach((m) =>
+  m.addEventListener("mousedown", (e) => { if (e.target === m) m.hidden = true; }));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll("#save-dialog, #pw-dialog, #users-dialog").forEach((m) => (m.hidden = true)); });
+
+api("GET", "/api/me").then((u) => {
+  meUser = u;
+  $("#user-name").textContent = u.username;
+  $("#menu-users").hidden = !u.admin;
+  $("#pw-user").value = u.username;
+}).catch(() => {});
+$("#btn-user").onclick = (e) => {
+  e.stopPropagation();
+  const pop = $("#user-pop"); pop.hidden = !pop.hidden;
+  $("#btn-user").setAttribute("aria-expanded", String(!pop.hidden));
+};
+document.addEventListener("click", (e) => { if (!e.target.closest(".user-menu")) $("#user-pop").hidden = true; });
+$("#user-pop").addEventListener("click", async (e) => {
+  const a = e.target.dataset.a; if (!a) return;
+  $("#user-pop").hidden = true;
+  if (a === "logout") { await fetch("/api/logout", { method: "POST" }); location.replace("/"); }
+  else if (a === "password") { ["#pw-cur", "#pw-new", "#pw-new2"].forEach((s) => ($(s).value = "")); $("#pw-err").textContent = ""; modalOpen("#pw-dialog"); }
+  else if (a === "users") { await loadUsers(); $("#user-edit").hidden = true; modalOpen("#users-dialog"); }
+  else if (a === "saved") { showTab("study"); await loadSaved(); $("#saved-box").scrollIntoView({ block: "start" }); }
+});
+$("#pw-dialog form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if ($("#pw-new").value !== $("#pw-new2").value) { $("#pw-err").textContent = "The new passwords don't match."; return; }
+  try {
+    await api("PUT", "/api/me/password", { current: $("#pw-cur").value, new: $("#pw-new").value });
+    $("#pw-dialog").hidden = true; status("Password changed", "", 3000);
+  } catch (err) { $("#pw-err").textContent = err.message; }
+});
+
+let usersList = [], editingUser = null;
+const when = (t) => (t ? new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "never");
+async function loadUsers() {
+  usersList = await api("GET", "/api/users");
+  $("#users-body").innerHTML = usersList.map((u) => `<tr data-id="${esc(u.id)}">
+    <td class="${u.disabled ? "off" : ""}">${esc(u.username)}${u.id === meUser?.id ? " <span class='meta'>(you)</span>" : ""}</td>
+    <td>${u.admin ? "Admin" : "User"}${u.disabled ? " · disabled" : ""}</td><td>${esc(when(u.last_login))}</td>
+    <td><button type="button" class="small" data-a="edit">Edit</button>${u.id === meUser?.id ? "" : ` <button type="button" class="small danger" data-a="del">Delete</button>`}</td></tr>`).join("");
+}
+function editUser(u) {
+  editingUser = u;
+  $("#ue-title").textContent = u ? `Edit ${u.username}` : "New user";
+  $("#ue-name").value = u?.username || "";
+  $("#ue-pw").value = "";
+  $("#ue-pw-label").textContent = u ? "New password (blank = keep)" : "Password (at least 8 characters)";
+  $("#ue-admin").checked = !!u?.admin; $("#ue-disabled").checked = !!u?.disabled;
+  $("#ue-disabled").disabled = u?.id === meUser?.id;
+  $("#ue-err").textContent = "";
+  $("#user-edit").hidden = false; $("#ue-name").focus();
+}
+$("#users-add").onclick = () => editUser(null);
+$("#ue-cancel").onclick = () => ($("#user-edit").hidden = true);
+$("#ue-save").onclick = async () => {
+  const body = { username: $("#ue-name").value.trim(), admin: $("#ue-admin").checked, disabled: $("#ue-disabled").checked };
+  if ($("#ue-pw").value) body.password = $("#ue-pw").value;
+  try {
+    if (editingUser) await api("PUT", `/api/users/${editingUser.id}`, body);
+    else await api("POST", "/api/users", body);
+    $("#user-edit").hidden = true; await loadUsers();
+  } catch (err) { $("#ue-err").textContent = err.message; }
+};
+$("#users-body").addEventListener("click", async (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  const u = usersList.find((x) => x.id === b.closest("tr").dataset.id);
+  if (b.dataset.a === "edit") editUser(u);
+  else if (b.dataset.a === "del") {
+    // two-step delete in the row itself (no browser dialog): first click arms, second deletes
+    if (b.dataset.armed) {
+      try { await api("DELETE", `/api/users/${u.id}`); await loadUsers(); } catch (err) { status(err.message, "err", 5000); }
+    } else { b.dataset.armed = "1"; b.textContent = `Delete ${u.username} and all their data?`; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = "Delete"; } }, 5000); }
+  }
+});
+
+// ---------------------------------------------------------------- saved studies
+let savedList = [];
+async function loadSaved() {
+  try { savedList = await api("GET", "/api/saved"); } catch { savedList = []; }
+  const box = $("#saved-box");
+  if (!savedList.length) { box.innerHTML = ""; return; }
+  box.innerHTML = `<h3>Saved studies</h3><ul class="saved-list">` + savedList.map((d) => `<li data-id="${esc(d.id)}">
+    <div class="nm"><b title="${esc(d.name)}">${esc(d.name)}</b><span>${esc([(d.sites || []).join(", "), d.freq_mhz ? mhz4(d.freq_mhz) + " MHz" : "", d.radius_km ? fmtDist(d.radius_km, 0) : "", new Date(d.created * 1000).toLocaleDateString()].filter(Boolean).join(" · "))}</span></div>
+    <button type="button" data-a="open" class="primary">Open</button><button type="button" data-a="ren">Rename</button><button type="button" data-a="del" class="danger">Delete</button></li>`).join("") + "</ul>";
+}
+$("#saved-box").addEventListener("click", async (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  const li = b.closest("li"), d = savedList.find((x) => x.id === li.dataset.id);
+  if (b.dataset.a === "open") {
+    busy(`Opening “${d.name}”…`, "open-saved");
+    try {
+      const next = await api("POST", `/api/saved/${d.id}/open`);
+      busyDone();
+      showStudy(next, next.site_details || [], { model: { freq_mhz: d.freq_mhz } });
+      status(`Opened “${d.name}”`, "", 4000);
+    } catch (err) { busyDone(false); status(err.message, "err", 6000); }
+  } else if (b.dataset.a === "ren") {
+    const nm = li.querySelector(".nm b");
+    nm.innerHTML = `<input value="${esc(d.name)}" maxlength="80" style="width:100%">`;
+    const inp = nm.querySelector("input"); inp.focus(); inp.select();
+    const done = async (ok) => { if (ok && inp.value.trim()) await api("PUT", `/api/saved/${d.id}`, { name: inp.value.trim() }).catch(() => {}); loadSaved(); };
+    inp.onkeydown = (k) => { if (k.key === "Enter") done(true); if (k.key === "Escape") done(false); };
+    inp.onblur = () => done(true);
+  } else if (b.dataset.a === "del") {
+    if (b.dataset.armed) { await api("DELETE", `/api/saved/${d.id}`).catch(() => {}); loadSaved(); }
+    else { b.dataset.armed = "1"; b.textContent = "Delete for good?"; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = "Delete"; } }, 5000); }
+  }
+});
+$("#btn-save-study").onclick = () => {
+  if (!study) return;
+  const names = (studySites || []).map((s) => s.name).join(", ");
+  $("#save-name").value = `${names}${studySites?.[0]?.freq_mhz ? " · " + mhz4(studySites[0].freq_mhz) + " MHz" : ""}`.slice(0, 80);
+  modalOpen("#save-dialog"); $("#save-name").select();
+};
+$("#save-dialog form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("POST", "/api/saved", { study_id: study.id, name: $("#save-name").value.trim() });
+    $("#save-dialog").hidden = true; status("Study saved: find it under Study → Saved studies", "", 4000); loadSaved();
+  } catch (err) { status(err.message, "err", 6000); }
+});
+loadSaved();

@@ -1,5 +1,48 @@
 # Changelog
 
+## 1.2.0 — 2026-12-21
+
+- **Accounts**: a sign-in page, users with their own locations, settings and saved studies, and
+  an admin user manager (add, edit, disable, delete; the last admin can't be removed). Passwords
+  are scrypt hashes; sessions last 30 days. `propmap-user` manages accounts from the shell. An old
+  nginx htpasswd login can be imported once, keeping its passwords.
+- **Saved studies**: ☆ Save study keeps a study (map and results) under a name; open, rename and
+  delete them from the Study tab or the account menu.
+- Pins no longer move when dragged by accident: **✥ Move pin** in a pin's popup unlocks one.
+- A **▤ Layers** button in the header opens the map's layer list.
+- **Links: a radio per location.** Pick each location's radio in the Links tab (remembered in the
+  browser; unset ones use the Study tab's radio). Each direction is worked out with the
+  transmitting radio's power, gain, loss and frequency and the receiving radio's gain and loss;
+  results list the radio and antenna height at each end.
+- Show path profile (Links) no longer gets stuck on "Now click the other end" when the two
+  ends are close together on screen.
+- Radio templates are sorted by band (lowest first) under band headings, then handheld → mobile →
+  base / node → repeater.
+- Range rings are now **coverage outlines**: traced around where coverage really reaches the
+  reliable target (solid) and 50% (dashed), following the terrain instead of a circle at an
+  average distance. Every station type × mode has its own color, and every line (reliable or
+  usable) has its own switch, in the Results tab and in the Layers menu.
+- Click a band in the legend to hide it on the map (and in the KMZ export).
+- README: requirements and sizing (CPU, memory, disk, network), from measurements on a Pi 4 and a
+  16-core VM. Studies held in memory now default to 12 (`PROPMAP_MEM_STUDIES`) and the disk
+  budget for recent studies to 5 GB.
+- Bands can follow the S-meter (IARU: S1 … S9 by 6 dB, then S9+10 … S9+40) as well as 3/6/10 dB.
+- The Resolution control says when the server's cell limit will coarsen the cells at the chosen
+  radius, and the radius that allows the cell size picked; a run that comes out coarser says so.
+- Place names (Esri labels-only reference tiles) are drawn above the coverage map, so towns stay
+  readable at any opacity; toggle "Place names above coverage" in the layer menu.
+- Outlines have a dark halo and white casing and a palette that avoids the topographic map's
+  greens, yellows and browns.
+- The hover readout follows the cursor (clear of the scale bar), works over pins and outlines,
+  and no longer shows a stale answer for a spot the cursor has left.
+- Pins for locations that are not in the study are hidden while a study is on the map; the
+  "Show other locations" checkbox in Results (or the layer menu) brings them back, and is remembered.
+- Recent studies (the last 8) are saved to disk next to the database, so a restart or update
+  no longer drops the map a browser is showing.
+- When the server no longer has the study shown (studies live in memory, so a restart or
+  update drops them), the page says so and asks for a re-run instead of silently showing the
+  range rings with no coverage map.
+
 ## 1.1.1 — 2026-12-21
 
 - Voice coverage now follows **TIA TSB-88.1-D**, the land mobile industry method, instead of

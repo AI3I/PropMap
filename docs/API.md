@@ -16,6 +16,8 @@ If PropMap is published behind a login, send the same credentials (`curl -u user
 | GET | `/api/coverage/{id}/legend?mode=…` | legend entries for a view |
 | GET | `/api/coverage/{id}.kmz?mode=…` | Google Earth overlay |
 | GET | `/api/coverage/{id}/at?lat=…&lon=…` | levels from each site and per-mode results at a point |
+| | | `.png`, `/legend` and `.kmz` also take `hide=2,5`: legend entries (by position) left off the image |
+| GET | `/api/coverage/{id}/contours?cls=…&mode=…` | coverage outlines for one station type × mode: `{reliable, usable}`, each a list of `[lat, lon]` polylines |
 | GET | `/api/compare?a=…&b=…&view=…` | coverage gained / lost between two studies (`compare.png` for the image) |
 
 Views (`mode`): `signal`, `best`, `overlap`, `coord`, or `cm:<station>:<mode>` such as
@@ -85,7 +87,16 @@ rounded up to 5 mi (or 5 km with `"units": "metric"`). The response then carries
 | GET / PUT | `/api/radios` | list radio profiles / create or update one |
 | DELETE | `/api/radios/{id}` | delete a radio profile |
 | POST | `/api/radios/templates/restore` | re-add deleted starter templates |
-| GET / PUT | `/api/settings` | saved default study settings |
+| GET / PUT | `/api/settings` | your saved default study settings |
+| POST | `/api/login` | `{username, password}` → sets the session cookie (every other call except `/api/version` needs it) |
+| POST | `/api/logout` | ends the session |
+| GET | `/api/me` | the signed-in user |
+| PUT | `/api/me/password` | `{current, new}` |
+| GET / POST | `/api/users` | admins: list users / add one `{username, password, admin}` |
+| PUT / DELETE | `/api/users/{id}` | admins: change `{username, password, admin, disabled}` / delete a user and their data |
+| GET / POST | `/api/saved` | your saved studies / save one `{study_id, name}` |
+| PUT / DELETE | `/api/saved/{id}` | rename `{name}` / delete |
+| POST | `/api/saved/{id}/open` | load a saved study; answers like `POST /api/coverage` |
 | GET | `/api/version` | PropMap version |
 
 ## Place search

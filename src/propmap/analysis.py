@@ -38,12 +38,19 @@ def link_matrix(sites, model, required_dbm):
             if d < 30:
                 continue
             fa = float(a.get("freq_mhz") or b.get("freq_mhz") or f)
+            fb = float(b.get("freq_mhz") or fa)
             npts = int(min(max(d / res, 50), 1200)) + 1
             elev = engine.profile(mos, a["lat"], a["lon"], b["lat"], b["lon"], npts)
             ha, hb = float(a["height_m"]), float(b["height_m"])
-            p = engine.p2p(coverage.site_itm({"freq_mhz": fa}, model), env.itm_height(ha, clutter),
-                           env.itm_height(hb, clutter), elev, d)
-            loss = p["loss_db"] + env.clutter_loss_db(fa, ha, clutter) + env.clutter_loss_db(fa, hb, clutter)
+
+            def path_loss(fq):
+                p = engine.p2p(coverage.site_itm({"freq_mhz": fq}, model), env.itm_height(ha, clutter),
+                               env.itm_height(hb, clutter), elev, d)
+                return p, p["loss_db"] + env.clutter_loss_db(fq, ha, clutter) + env.clutter_loss_db(fq, hb, clutter)
+
+            # each direction at the transmitter's frequency (the same path unless the two radios differ)
+            p, loss = path_loss(fa)
+            loss_ba = loss if abs(fb - fa) < 0.01 * fa else path_loss(fb)[1]
             # geometric line of sight with 4/3 earth
             x = np.linspace(0, d, npts)
             terr = elev + x * (d - x) / (2 * coverage.K_FACTOR * coverage.R_EARTH)
@@ -55,12 +62,12 @@ def link_matrix(sites, model, required_dbm):
             ratio = float(np.min(clear / np.maximum(f1[inner], 1e-9))) if npts > 2 else 1.0
             path = "clear" if ratio >= 0.6 else "partial" if ratio >= 0 else "obstructed"
 
-            def lvl(tx, rx):
+            def lvl(tx, rx, pl):
                 if tx.get("power_w") in (None, ""):
                     return None
-                return round(coverage.site_eirp(tx) - loss + float(rx.get("gain_dbi") or 0) - float(rx.get("loss_db") or 0), 1)
+                return round(coverage.site_eirp(tx) - pl + float(rx.get("gain_dbi") or 0) - float(rx.get("loss_db") or 0), 1)
 
-            ab, ba = lvl(a, b), lvl(b, a)
+            ab, ba = lvl(a, b, loss), lvl(b, a, loss_ba)
             links.append({"a": i, "b": j, "distance_km": round(d / 1000, 2), "loss_db": round(loss, 1),
                           "fspl_db": round(p["fspl_db"], 1), "path": path, "fresnel": round(ratio, 2),
                           "ab_dbm": ab, "ba_dbm": ba,

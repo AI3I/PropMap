@@ -41,6 +41,39 @@ hold at full rate?*
 - Imperial or metric display; band presets for amateur bands from 160 m to 1.2 cm, CB,
   FRS, GMRS, MURS, marine, NOAA weather, airband and AREDN / Wi-Fi.
 
+## Requirements and sizing
+
+Linux on x86-64 or 64-bit ARM. Studies use every CPU core; time and memory grow with the number
+of **cells** in a study (the radius divided into squares of the chosen resolution), and time also
+with the number of sites in it. Measured for a one-site repeater study with four station types:
+
+| | Raspberry Pi 4 (4 cores) | 16 vCPU VM (Xeon E5-2630 v2, 2013) |
+|---|---|---|
+| Speed | about 190 s per million cells | about 26 s per million cells |
+| 300,000 cells (automatic resolution) | about 55 s | about 10 s |
+| 4 million cells (e.g. 200 ft out to 35 mi) | about 13 min (the installer caps a Pi at 300,000) | about 1¾ min |
+
+- **CPU**: anything 64-bit works; more cores means shorter studies, close to linearly. A study
+  with several sites takes about that many times longer.
+- **Memory**: about 350 MB plus 125 MB per million cells while a study runs (300,000 cells ≈
+  400 MB, 4 million ≈ 850 MB, 10 million ≈ 1.6 GB). Each study kept in memory for viewing takes
+  about 70 MB per million cells; the last 12 are kept (`PROPMAP_MEM_STUDIES`).
+- **Disk**: about 150 MB for the program; the terrain cache grows by roughly 200 MB per region
+  studied (a ~100 mi area); recent studies (last 8, at most 5 GB) and saved studies take about
+  70 MB per million cells each.
+- **Network**: terrain is downloaded from AWS Terrain Tiles the first time an area is studied
+  (a few hundred MB for a region), then served from the cache. Base maps load in the browser.
+
+Suggested sizes:
+
+| Use | Hardware | `PROPMAP_MAX_CELLS` |
+|---|---|---|
+| Personal, occasional | Raspberry Pi 4 / 5 (4 GB) or any small VM | 300,000 (the installer's choice on 4 cores or fewer) |
+| Club or shared, detailed studies | 8–16 cores, 8–16 GB RAM, 50 GB disk | 4,000,000 (about 2 min at most on 16 cores) |
+
+The cell limit sets the finest resolution for a given radius (about the study's width ÷ √limit),
+and the Study tab says before each run what the limit allows and how long it should take.
+
 ## Install
 
 PropMap is a small web service: a C++ engine (NTIA's ITM with OpenMP), a Python API and a
@@ -54,9 +87,11 @@ Arch, Alpine):
     sudo ./deploy/install.sh
 
 That installs what it needs, builds and checks the engine, and starts PropMap on
-`127.0.0.1:8095`. To publish it on a domain with HTTPS and a login in one go:
+`127.0.0.1:8095`. To publish it on a domain with HTTPS in one go, then add the first admin
+(PropMap has its own sign-in and accounts):
 
-    sudo ./deploy/install.sh --domain propmap.example.org --email you@example.org --auth admin
+    sudo ./deploy/install.sh --domain propmap.example.org --email you@example.org
+    sudo propmap-user add NAME --admin
 
 **With Docker / Podman:**
 

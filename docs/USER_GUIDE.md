@@ -3,6 +3,24 @@
 PropMap has a map on the right and five tabs on the left: **Sites** (your locations and
 radios), **Study** (the study site and what to calculate), **Results**, **Links**
 (point-to-point checks) and **Settings** (standing settings you rarely change). Units switch between ft / mi and m / km in the header; imperial is the default.
+The **▤ Layers** button in the header opens the list of map layers: base map, place names,
+coverage outlines, other locations and grid squares.
+
+## Signing in and your account
+
+PropMap opens with a sign-in page. Your locations, settings and saved studies are your own;
+other users don't see them (station templates are shared). The account menu at the top right
+(your name) has **Saved studies**, **Change password** and **Sign out**; admins also get
+**Manage users**: add a user (name, password, admin or not), edit one (rename, reset the
+password, make admin, disable), or delete one along with their data. PropMap won't let the last
+admin be removed or demoted.
+
+**Saving a study**: after a run, **☆ Save study** in Results stores it under a name, map and
+results included. Saved studies are listed at the top of the Study tab: **Open** brings one
+back exactly as it was without re-running, and you can rename or delete them.
+
+**Moving a pin**: pins stay put when clicked or dragged by accident. To move one, open its
+popup and choose **✥ Move pin**, then drag it; or type new coordinates in **✎ Edit location**.
 
 ## Finding a place
 
@@ -142,8 +160,26 @@ The first study in a new area downloads terrain, so it's slower; later ones use 
 
 Each study type rates the modes that fit it: FM and digital voice for repeaters and simplex;
 APRS 1200, packet 1200 and packet 9600 for packet; the data-rate tiers for data links. The
-range rings show every mode at once, one color each (solid line = reliable range, dashed =
-usable); the colored chips next to **Rings for** turn each mode's rings on or off.
+coverage outlines on the map can show any station type × mode, each in its own color. Every
+line has its own switch: the **Coverage outlines** table has a Reliable and a Usable checkbox for
+each station type × mode (the column headings switch a whole column), and the same lines are
+listed in the **Layers** menu in the header. The first station type is on to start.
+
+**Bands** in Results picks the color steps: S-meter units (IARU: S1 … S9 6 dB apart, then S9+10 … S9+40) or 3, 6 or 10 dB. Click any band in the map legend (for example *−110 … −104*) to hide it on the map; click it
+again to bring it back. Changing the view, floor, ceiling or band size shows every band again.
+
+Place names are drawn above the coverage colors so towns stay readable; turn *Place names above
+coverage* off in the **Layers** menu if you don't want them.
+
+**Resolution and the cell limit**: each study has at most a fixed number of cells (300,000 on a
+Raspberry Pi; `PROPMAP_MAX_CELLS`). The finest cell size is therefore about the study's width
+divided by 550: roughly 1,800 ft at a 95 mi radius, 200 ft only out to about 10 mi, 100 ft out to
+about 5 mi. The Resolution control says when your radius will coarsen the cells, and the radius
+that allows the size you picked.
+
+While a study is on the map, pins for your other locations are hidden so the study's own sites
+stand out. Tick **Show other locations** in Results (or *Other locations* in the **Layers** menu) to
+bring them back; PropMap remembers the choice for later studies.
 
 - **Summary**: one line per station type, for example *Mobile: FM voice reliable to 28 mi,
   usable to 42 mi*.
@@ -152,9 +188,13 @@ usable); the colored chips next to **Rings for** turn each mode's rings on or of
   TSB-88 method); below it the **usable** range (at least half do, so coverage between the two is
   spotty). Green = reliable coverage, amber = only
   usable, red = neither. Click a cell to map it.
-- **Range rings** (toggle in the layer menu or under the summary): a solid line at the
-  reliable range, dashed at the usable range. "25 mi+" means
-  coverage reaches the edge of the study.
+- **Coverage outlines** (toggle each line in the table under the summary or in the **Layers** menu): traced around where
+  coverage really reaches, following the terrain. Solid = the reliable target (90% by default),
+  dashed = 50% (usable). Tiny isolated pockets are left off so the lines stay readable; the
+  coverage map itself still shows them. Range figures ("25 mi+" = coverage reaches the edge of
+  the study) are in the grid.
+- **Studies survive restarts**: the last 8 studies are saved on the server, so the map a browser
+  is showing comes back after PropMap is restarted or updated.
 - **Coverage by distance**: the share of locations that work in each distance band for each
   mode, for the selected station type.
 - **Coordination contours** (repeater studies): area and distance of the service and
@@ -182,7 +222,11 @@ usable); the colored chips next to **Rings for** turn each mode's rings on or of
   - **Study sites / all / a group**: every pair at once, as a grid colored by fade margin.
     Click a cell for its path profile.
 
-  The **Mode** sets the signal needed (FM voice, MCS7…).
+  The **Mode** sets the signal needed (FM voice, MCS7…). Under **Radio at each location**, pick
+  the radio at each end (a repeater at one, a mobile at the other, a dish on a tower…); a location
+  left on *Study tab radio* uses the Study tab's radio. Choices are remembered in this browser.
+  Each direction uses the transmitting radio's power, gain, loss and frequency and the receiving
+  radio's gain and loss; antenna heights come from the locations.
 - **⌖ Best spot**: click two corners of an area, choose the radio, antenna height, station
   type and mode, and PropMap ranks the highest ground in each part of the area (about one
   spot every 2½ mi, up to 100) by how much each would cover. Click a numbered marker to pin

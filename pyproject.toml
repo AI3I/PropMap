@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "propmap"
-version = "1.1.1"
+version = "1.2.0"
 description = "Self-hosted RF propagation mapping: Longley-Rice coverage maps and path profiles"
 license = {text = "AGPL-3.0-or-later"}
 readme = "README.md"
@@ -15,6 +15,9 @@ dependencies = [
     "numpy>=1.26",
     "pillow>=10",
 ]
+
+[project.scripts]
+propmap-user = "propmap.users:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

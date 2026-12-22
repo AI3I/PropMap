@@ -3,6 +3,9 @@ import io
 import copy
 import math
 import os
+import pickle
+import re
+import threading
 import time
 import uuid
 import zipfile
@@ -12,7 +15,7 @@ from xml.sax.saxutils import escape
 import numpy as np
 from PIL import Image
 
-from . import engine, environment as env, lmr, terrain
+from . import engine, environment as env, lmr, store, terrain
 
 C_LIGHT = 299792458.0
 K_FACTOR = 4.0 / 3.0
@@ -58,6 +61,51 @@ def ramp_color(t):
             f = (t - t0) / (t1 - t0)
             return tuple(int(round(a + (b - a) * f)) for a, b in zip(c0, c1))
     return RAMP[-1][1]
+
+
+def _isolines(g, level, min_len=4):
+    """Marching squares on grid g at level: joined polylines of (row, col) points, interpolated along cell
+    edges. Cells off the grid count as below the level, so outlines close at the study edge."""
+    g = np.pad(g, 1, constant_values=-1.0)
+    a = g >= level
+    idx = (a[:-1, :-1].astype(np.uint8) << 3) | (a[:-1, 1:].astype(np.uint8) << 2) | (a[1:, 1:].astype(np.uint8) << 1) | a[1:, :-1].astype(np.uint8)
+    rows, cols = np.nonzero((idx != 0) & (idx != 15))
+
+    def edge_pt(r, c, e):    # point on edge e of cell (r, c): 0 top, 1 right, 2 bottom, 3 left
+        (r0, c0), (r1, c1) = (((r, c), (r, c + 1)), ((r, c + 1), (r + 1, c + 1)), ((r + 1, c), (r + 1, c + 1)), ((r, c), (r + 1, c)))[e]
+        v0, v1 = g[r0, c0], g[r1, c1]
+        t = 0.5 if v1 == v0 else min(max((level - v0) / (v1 - v0), 0.0), 1.0)
+        return (round(r0 + t * (r1 - r0) - 1, 3), round(c0 + t * (c1 - c0) - 1, 3))
+
+    table = {1: [(3, 2)], 2: [(2, 1)], 3: [(3, 1)], 4: [(0, 1)], 5: [(3, 0), (2, 1)], 6: [(0, 2)], 7: [(3, 0)],
+             8: [(3, 0)], 9: [(0, 2)], 10: [(0, 1), (3, 2)], 11: [(0, 1)], 12: [(3, 1)], 13: [(2, 1)], 14: [(3, 2)]}
+    nbr = {}
+    for r, c in zip(rows.tolist(), cols.tolist()):
+        for e0, e1 in table[int(idx[r, c])]:
+            p, q = edge_pt(r, c, e0), edge_pt(r, c, e1)
+            if p != q:
+                nbr.setdefault(p, []).append(q)
+                nbr.setdefault(q, []).append(p)
+    lines, seen = [], set()
+
+    def walk(start):
+        ln, cur, prev = [start], start, None
+        while True:
+            nxt = next((n for n in nbr[cur] if n != prev and (cur, n) not in seen), None)
+            if nxt is None:
+                return ln
+            seen.add((cur, nxt)); seen.add((nxt, cur))
+            ln.append(nxt)
+            prev, cur = cur, nxt
+            if cur == start:
+                return ln
+
+    for p in sorted(nbr, key=lambda k: len(nbr[k]) != 1):   # open ends first, then loops
+        while any((p, n) not in seen for n in nbr[p]):
+            ln = walk(p)
+            if len(ln) >= min_len:
+                lines.append(ln)
+    return lines
 
 
 def coord_levels(model):
@@ -117,8 +165,8 @@ class Study:
         with np.errstate(invalid="ignore"):
             filled = np.where(np.isnan(signal), -np.inf, signal)
             self.best = filled.max(axis=0)        # -inf where nothing reaches
-            self.best_idx = filled.argmax(axis=0)
-            self.count = (filled >= rx["threshold_dbm"]).sum(axis=0)
+            self.best_idx = filled.argmax(axis=0).astype(np.int16)                      # small types: these
+            self.count = (filled >= rx["threshold_dbm"]).sum(axis=0).astype(np.int16)  # grids can be huge
         self.elapsed, self.dem_zoom, self.res_m = elapsed, dem_zoom, res_m
         self.radius_km = radius_km
         self.classes = classes or []              # station types (handheld / mobile / base ...)
@@ -249,6 +297,27 @@ class Study:
                                     "edge": bool(d.size and np.percentile(d, 98) >= 0.97 * self.radius_km)})
         return out
 
+    def contours(self, c, m):
+        """Outlines of where coverage really reaches, for one station type x mode: the tile-reliability
+        isolines at the reliable target and at 50%, as lat/lon polylines. A light 3 x 3 average first,
+        so single-cell speckle doesn't turn into hundreds of tiny loops."""
+        rel = np.nan_to_num(self.tile_rel(c, m), nan=0.0)
+        # coarsened to about 500 x 500 cells, then a 3 x 3 average: outlines follow terrain-scale
+        # coverage rather than every hilltop pixel, and stay quick on a Raspberry Pi
+        k = max(1, math.ceil(math.sqrt(rel.size / 250_000)))   # trace on about 500 x 500 cells
+        h, w = (rel.shape[0] // k) * k, (rel.shape[1] // k) * k
+        g = rel[:h, :w].reshape(h // k, k, w // k, k).mean(axis=(1, 3))
+        p = np.pad(g, 1, mode="edge")
+        sm = sum(p[i:i + g.shape[0], j:j + g.shape[1]] for i in range(3) for j in range(3)) / 9.0
+        rows = np.arange(len(self.lat_rows)); cols = np.arange(len(self.lon_cols))
+        out = {}
+        for name, level in (("reliable", self.target()), ("usable", 0.5)):
+            lines = _isolines(sm, level, min_len=24)     # drop specks under ~12 cells around
+            out[name] = [[[round(float(np.interp(r * k + (k - 1) / 2, rows, self.lat_rows)), 5),
+                           round(float(np.interp(q * k + (k - 1) / 2, cols, self.lon_cols)), 5)]
+                          for r, q in ln[::2] + [ln[-1]]] for ln in lines]
+        return out
+
     def value_at(self, lat, lon):
         (s, w), (n, e) = self.bounds
         if not (s <= lat <= n and w <= lon <= e):
@@ -275,7 +344,8 @@ class Study:
                 modes.append({"name": m["name"], "classes": row})
         return out, modes
 
-    def render(self, mode="signal", min_dbm=None, max_dbm=None, step_db=6):
+    def render(self, mode="signal", min_dbm=None, max_dbm=None, step_db=6, hide=(), scale="db"):
+        """hide: legend entries (by position) to leave transparent, so single bands can be turned off."""
         thr = self.rx["threshold_dbm"]
         lo = thr if min_dbm is None else min_dbm
         hi = lo + 50 if max_dbm is None else max_dbm
@@ -296,7 +366,7 @@ class Study:
         h, w = grid.shape
         rgba = np.zeros((h, w, 4), dtype=np.uint8)
         mask = grid >= lo
-        legend = []
+        legend, masks = [], []   # masks[i] = the cells legend entry i colors
         if mode == "coord":
             if self.coord is None:
                 raise KeyError(mode)
@@ -307,12 +377,14 @@ class Study:
                                      ((g10 >= itf) & ~inside, (240, 170, 40), f"≥ {itf:g} dBµV/m, 10% of the time", "interference contour")):
                 rgba[m, :3] = col
                 rgba[m, 3] = 255
+                masks.append(m)
                 legend.append({"label": lab, "sub": sub, "color": "#%02x%02x%02x" % col})
         elif mode == "best":
             for i, s in enumerate(self.sites):
                 m = mask & (self.best_idx == i)
                 rgba[m, :3] = _hex(s.get("color"))
                 rgba[m, 3] = 255
+                masks.append(m)
                 legend.append({"label": s.get("name", f"site {i + 1}"), "color": s.get("color", "#3366ff")})
         elif mode == "overlap":
             cnt = np.where(mask, (self.signal >= lo).sum(axis=0), 0) if lo != thr else np.where(mask, self.count, 0)
@@ -321,7 +393,25 @@ class Study:
                 col = OVERLAP[min(k, len(OVERLAP)) - 1]
                 rgba[m, :3] = col
                 rgba[m, 3] = 255
+                masks.append(m)
                 legend.append({"label": f"{k} site{'s' if k > 1 else ''}", "color": "#%02x%02x%02x" % col})
+        elif scale == "s" and not margin:   # S-meter bands (IARU R.1, VHF/UHF): S1 … S9 by 6 dB, then S9+10 … +40
+            edges = [-93 - 6 * (9 - k) for k in range(1, 10)] + [-83, -73, -63, -53]
+            names = [f"S{k}" for k in range(1, 10)] + ["S9+10", "S9+20", "S9+30", "S9+40"]
+            first = max([i for i, e in enumerate(edges) if e <= lo] or [0])
+            edges, names = edges[first:], names[first:]
+            if min_dbm is None:
+                edges[0] = min(edges[0], lo)
+            nb = len(edges)
+            lut = np.array([ramp_color(k / max(nb - 1, 1)) for k in range(nb)], dtype=np.uint8)
+            band = np.clip(np.searchsorted(np.array(edges), np.where(mask, grid, lo), side="right") - 1, 0, nb - 1)
+            rgba[..., :3] = lut[band]
+            rgba[..., 3] = np.where(mask, 255, 0)
+            for k in range(nb - 1, -1, -1):
+                masks.append(lambda k=k: mask & (band == k))   # built only if that band is hidden
+                lab = f"≥ {names[k]}" if k == nb - 1 else f"{names[k]} … {names[k + 1]}"
+                legend.append({"label": lab, "sub": f"{edges[k]:.0f} dBm" + ("" if k == nb - 1 else f" … {edges[k + 1]:.0f}"),
+                               "color": "#%02x%02x%02x" % tuple(lut[k])})
         else:
             step = max(float(step_db), 1.0)
             nb = max(1, int(math.ceil((hi - lo) / step)))
@@ -331,6 +421,7 @@ class Study:
             rgba[..., 3] = np.where(mask, 255, 0)
             for k in range(nb - 1, -1, -1):
                 a = lo + k * step
+                masks.append(lambda k=k: mask & (band == k))   # built only if that band is hidden
                 if margin:   # station-type maps: label by fade margin over the threshold
                     m0 = a - thr
                     lab = f"≥ +{m0:.0f} dB margin" if k == nb - 1 else f"+{m0:.0f} … +{m0 + step:.0f} dB"
@@ -340,7 +431,7 @@ class Study:
                     legend.append({"label": lab, "sub": s_units(a), "color": "#%02x%02x%02x" % tuple(lut[k])})
             if margin and min_dbm is None:   # TSB-88 tile reliability bands instead of raw margin
                 rgba[:] = 0
-                legend = []
+                legend, masks = [], []
                 t = self.target()
                 bands = [(0.97, 1.01, (0, 104, 55), "≥ 97%"), (0.95, 0.97, (49, 163, 84), "95 … 97%"),
                          (t, 0.95, (120, 198, 121), f"{t * 100:.0f} … 95%") if t < 0.95 else None,
@@ -352,14 +443,19 @@ class Study:
                     mm = (rel >= lo_) & (rel < hi_)
                     rgba[mm, :3] = col
                     rgba[mm, 3] = 255
+                    masks.append(mm)
                     legend.append({"label": lab, "sub": f"of places reach it · {dir_label}", "color": "#%02x%02x%02x" % col})
+        for i in hide:
+            if 0 <= i < len(masks):
+                rgba[masks[i]() if callable(masks[i]) else masks[i], 3] = 0
+                legend[i]["hidden"] = True
         buf = io.BytesIO()
         Image.fromarray(rgba, "RGBA").save(buf, "PNG", optimize=False, compress_level=6)
         return buf.getvalue(), legend
 
-    def kmz(self, mode="signal", min_dbm=None, max_dbm=None, step_db=6):
+    def kmz(self, mode="signal", min_dbm=None, max_dbm=None, step_db=6, hide=(), scale="db"):
         """Google Earth needs an equirectangular overlay: resample rows from mercator."""
-        png, legend = self.render(mode, min_dbm, max_dbm, step_db)
+        png, legend = self.render(mode, min_dbm, max_dbm, step_db, hide, scale)
         img = np.asarray(Image.open(io.BytesIO(png)))
         (s, w), (n, e) = self.bounds
         h = img.shape[0]
@@ -399,11 +495,82 @@ def _site_desc(s):
 
 
 _studies: "OrderedDict[str, Study]" = OrderedDict()
-MAX_STUDIES = 24
+MAX_STUDIES = int(os.environ.get("PROPMAP_MEM_STUDIES", "12"))   # studies held in memory (~70 MB per million cells each)
+# Recent studies are also saved next to the database, so a restart or update doesn't drop the map a
+# browser is showing. Only files this server wrote are read back (ids are 12 hex characters).
+STUDY_DIR = os.environ.get("PROPMAP_STUDIES") or os.path.join(os.path.dirname(os.path.abspath(store.DB_PATH)), "studies")
+MAX_SAVED = int(os.environ.get("PROPMAP_SAVED_STUDIES", "8"))
+SAVED_BUDGET = float(os.environ.get("PROPMAP_SAVED_GB", "5")) * 1e9   # disk for recent studies, newest kept
+_SID = re.compile(r"^[0-9a-f]{12}$")
+
+
+def _save_study(st):
+    try:
+        os.makedirs(STUDY_DIR, exist_ok=True)
+        tmp = os.path.join(STUDY_DIR, f".{st.id}.tmp")
+        with open(tmp, "wb") as f:
+            pickle.dump(st, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp, os.path.join(STUDY_DIR, f"{st.id}.pkl"))
+        files = sorted((e for e in os.scandir(STUDY_DIR) if e.name.endswith(".pkl")), key=lambda e: e.stat().st_mtime, reverse=True)
+        total = 0
+        for n, e in enumerate(files):          # newest first: keep within the count and the disk budget
+            total += e.stat().st_size
+            if n >= MAX_SAVED or (n > 0 and total > SAVED_BUDGET):
+                os.remove(e.path)
+    except OSError:
+        pass   # saving is a convenience; the study still works from memory
+
+
+def _kept_path(sid):
+    if not _SID.match(sid or ""):
+        raise ValueError("bad id")
+    return os.path.join(STUDY_DIR, "kept", f"{sid}.pkl")
+
+
+def save_kept(st, sid):
+    """A study someone chose to keep: stored for good (not pruned like the recent ones)."""
+    path = _kept_path(sid)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        pickle.dump(st, f, protocol=pickle.HIGHEST_PROTOCOL)
+    os.replace(tmp, path)
+
+
+def open_kept(sid):
+    """Load a kept study into memory under its own id (only files this server wrote are read)."""
+    try:
+        with open(_kept_path(sid), "rb") as f:
+            st = pickle.load(f)
+    except (OSError, ValueError, pickle.UnpicklingError, EOFError, AttributeError):
+        return None
+    st.id = sid
+    _studies[sid] = st
+    while len(_studies) > MAX_STUDIES:
+        _studies.popitem(last=False)
+    return st
+
+
+def delete_saved(sid):
+    try:
+        os.remove(_kept_path(sid))
+    except (OSError, ValueError):
+        pass
 
 
 def get_study(sid):
-    return _studies.get(sid)
+    st = _studies.get(sid)
+    if st is None and _SID.match(sid or ""):
+        path = os.path.join(STUDY_DIR, f"{sid}.pkl")
+        try:
+            with open(path, "rb") as f:
+                st = pickle.load(f)
+        except (OSError, pickle.UnpicklingError, EOFError, AttributeError):
+            return None
+        _studies[sid] = st
+        while len(_studies) > MAX_STUDIES:
+            _studies.popitem(last=False)
+    return st
 
 
 DEFAULT_CLASSES = [
@@ -433,6 +600,43 @@ DEFAULT_MODES = [
 
 # Cap on cells per study. Lower it on slow hardware (e.g. PROPMAP_MAX_CELLS=300000 on a Raspberry Pi 4).
 MAX_CELLS = int(os.environ.get("PROPMAP_MAX_CELLS", "1500000"))
+# Automatic resolution aims for about this many cells (a quick study); only a resolution you pick
+# goes finer, up to MAX_CELLS.
+AUTO_CELLS = min(MAX_CELLS, int(os.environ.get("PROPMAP_AUTO_CELLS", "300000")))
+# This server's speed: seconds per million cells per site, learned from its own studies (seeded from
+# PROPMAP_SEC_PER_MCELL), so the page can say how long a study will take before it starts.
+SEC_PER_MCELL = float(os.environ.get("PROPMAP_SEC_PER_MCELL", "60"))
+
+
+def _rate_path():
+    return os.path.join(STUDY_DIR, "speed.txt")
+
+
+def _load_rate():
+    global SEC_PER_MCELL
+    try:
+        with open(_rate_path()) as f:
+            SEC_PER_MCELL = float(f.read().strip())
+    except (OSError, ValueError):
+        pass
+
+
+_load_rate.__doc__ = "read the learned speed back at startup"
+
+
+def _learn_rate(cells, nsites, elapsed):
+    """Blend this run into the speed estimate (studies under 50,000 cells are mostly overhead)."""
+    global SEC_PER_MCELL
+    work = cells * max(nsites, 1) / 1e6
+    if work < 0.05 or elapsed <= 0:
+        return
+    SEC_PER_MCELL = round(0.6 * SEC_PER_MCELL + 0.4 * (elapsed / work), 2)
+    try:
+        os.makedirs(STUDY_DIR, exist_ok=True)
+        with open(_rate_path(), "w") as f:
+            f.write(str(SEC_PER_MCELL))
+    except OSError:
+        pass
 
 
 def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=None, classes=None, modes=None, keep=True):
@@ -473,7 +677,7 @@ def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=None, cl
     x0, y0 = terrain.lonlat_to_px(west, north, zoom)
     x1, y1 = terrain.lonlat_to_px(east, south, zoom)
     span_px = max(x1 - x0, y1 - y0)
-    auto_px = min(1000.0, math.sqrt(max_cells))
+    auto_px = min(1000.0, math.sqrt(min(max_cells, AUTO_CELLS)))
     stride = (resolution_m / dem_res) if resolution_m else max(1.0, span_px / auto_px)
     stride = max(stride, math.sqrt((x1 - x0) * (y1 - y0) / max_cells), 0.5)
     ncols, nrows = max(2, int(math.ceil((x1 - x0) / stride))), max(2, int(math.ceil((y1 - y0) / stride)))
@@ -548,9 +752,11 @@ def run_study(sites, model, rx, radius_km, resolution_m=None, max_cells=None, cl
                env_info=env_info(model, rx_clutter), coord=coord, coord10=coord10)
     if not keep:
         return st
+    _learn_rate(ncols * nrows, len(sites), st.elapsed)
     _studies[st.id] = st
     while len(_studies) > MAX_STUDIES:
         _studies.popitem(last=False)
+    threading.Thread(target=_save_study, args=(st,), daemon=True).start()
     return st
 
 
@@ -730,3 +936,6 @@ def path_profile(a, b, model, rx_default):
         "f1": f1[idx].round(2).tolist(),
         "dem_m": round(res, 1),
     }
+
+
+_load_rate()

@@ -19,7 +19,17 @@
     <button id="btn-add" title="Click the map to pin a location — or double-click the map any time">＋ Pin</button>
     <button id="btn-profile" title="Click two points (or sites) for a path profile">⟋ Path profile</button>
     <button id="btn-spot" title="Draw an area; PropMap ranks the hilltops in it by coverage">⌖ Best spot</button>
+    <button id="btn-layers" title="Base map, place names, coverage outlines, other locations, grid squares">▤ Layers</button>
     <button id="btn-run" class="primary">▶ Run coverage</button>
+    <div class="user-menu">
+      <button id="btn-user" aria-haspopup="menu" aria-expanded="false" title="Your account">◔ <span id="user-name"></span> ▾</button>
+      <div id="user-pop" role="menu" hidden>
+        <button type="button" data-a="saved" role="menuitem">Saved studies</button>
+        <button type="button" data-a="password" role="menuitem">Change password</button>
+        <button type="button" data-a="users" role="menuitem" id="menu-users" hidden>Manage users</button>
+        <button type="button" data-a="logout" role="menuitem">Sign out</button>
+      </div>
+    </div>
   </div>
 </header>
 
@@ -36,7 +46,7 @@
     <section id="tab-sites" class="tab on">
       <h3>My locations</h3>
       <div id="site-list"></div>
-      <p class="hint">Click a location to make it the study site, then press <b>Run coverage</b>. Ctrl-click adds more sites to the same study (a linked system or network). Double-click the map to drop a pin; drag to move; double-click a row or marker to edit.</p>
+      <p class="hint">Click a location to make it the study site, then press <b>Run coverage</b>. Ctrl-click adds more sites to the same study (a linked system or network). Double-click the map to drop a pin; move a pin with ✥ Move pin in its popup; double-click a row or marker to edit.</p>
       <h3 class="row">My radios <span class="flex"></span><button id="btn-add-radio" class="small">＋ Radio</button></h3>
       <div id="radio-list"></div>
       <h3>Import / export</h3>
@@ -49,6 +59,7 @@
     </section>
 
     <section id="tab-study" class="tab">
+      <div id="saved-box"></div>
       <h3>Transmitter</h3>
       <div id="study-site"></div>
       <div class="grid2 tx-fields">
@@ -91,6 +102,7 @@
             <div class="radius-slide"><input type="range" id="s-res-range" min="0" max="4" step="1"><div class="ticks" id="s-res-ticks"></div></div>
           </div>
           <input id="s-res" type="hidden" value="">
+          <div class="meta" id="s-res-note"></div>
         </div>
         <label>Polarization<select id="m-pol"><option value="1">Vertical</option><option value="0">Horizontal</option></select></label>
       </div>
@@ -193,7 +205,7 @@
 
     <section id="tab-links" class="tab">
       <h3>Link planner</h3>
-      <p class="hint" style="margin:0 0 10px">Checks every location against every other one: path loss and fade margin both ways, using the Study tab's radio at each location's usual antenna height, the Study tab's environment and the model in Settings.</p>
+      <p class="hint" style="margin:0 0 10px">Checks every location against every other one: path loss and fade margin both ways, using the radio picked for each location, the Study tab's environment and the model in Settings.</p>
       <div class="grid2">
         <label class="span2">Locations
           <select id="lk-set"></select></label>
@@ -202,6 +214,8 @@
         <label class="span2">Mode
           <select id="lk-mode"></select></label>
       </div>
+      <div id="lk-radios"></div>
+      <p class="hint" id="lk-assume"></p>
       <div class="row gap"><button id="btn-links" class="primary small">Check links</button></div>
       <div id="lk-pair"></div>
       <p class="hint" id="lk-hint">Results open below the map. Click a link for its path profile.</p>
@@ -215,14 +229,11 @@
         <label>Opacity<input id="d-opacity" type="range" min="0.1" max="1" step="0.05" value="0.65"></label>
         <label title="Signals below this are not drawn; blank = the receiver threshold">Floor (dBm)<input id="d-min" type="number" step="any" placeholder="threshold"></label>
         <label title="Signals at or above this get the strongest color">Ceiling (dBm)<input id="d-max" type="number" step="any" placeholder="floor + 50"></label>
-        <label>Band (dB)<input id="d-step" type="number" step="any" value="6"></label>
+        <label>Bands<select id="d-step"><option value="s">S-meter (IARU)</option><option value="3">3 dB</option><option value="6" selected>6 dB</option><option value="10">10 dB</option></select></label>
       </div>
       <div id="verdict"></div>
-      <div class="row gap rings">
-        <label class="check"><input type="checkbox" id="ring-solid" checked> <i class="swatch solid"></i>Reliable ring</label>
-        <label class="check"><input type="checkbox" id="ring-usable" checked> <i class="swatch usable"></i>Usable ring</label>
-        <span class="meta" id="ring-caption"></span>
-      </div>
+      <label class="check"><input type="checkbox" id="other-pins"> Show other locations (pins not in this study)</label>
+      <div id="ring-caption"></div>
       <div id="edge-note"></div>
       <div id="matrix"></div>
       <div id="by-dist"></div>
@@ -236,6 +247,7 @@
         <select id="cmp-with"><option value="">— nothing —</option></select></label>
       <p class="hint" id="cmp-hint">Run another study (e.g. a different antenna height or band), then pick the earlier one here to see coverage gained and lost.</p>
       <div class="row gap wrap">
+        <button id="btn-save-study" class="small" disabled>☆ Save study</button>
         <button id="btn-kmz" class="small" disabled>Download KMZ</button>
         <button id="btn-report" class="small" disabled>Printable report</button>
       </div>
@@ -248,6 +260,47 @@
     <div id="status"></div>
   </div>
 </main>
+
+<div id="save-dialog" class="modal" hidden>
+  <form method="dialog">
+    <h3>Save this study</h3>
+    <p class="hint">Saved studies keep their map and results, so they open again without re-running. Find them under Study → Saved studies, or in your account menu.</p>
+    <label>Name<input id="save-name" maxlength="80" required></label>
+    <div class="row gap end"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save</button></div>
+  </form>
+</div>
+
+<div id="pw-dialog" class="modal" hidden>
+  <form method="dialog" autocomplete="on">
+    <h3>Change your password</h3>
+    <input type="text" name="username" autocomplete="username" id="pw-user" hidden>
+    <label>Current password<input id="pw-cur" type="password" autocomplete="current-password" required></label>
+    <label>New password <span class="meta">(at least 8 characters)</span><input id="pw-new" type="password" autocomplete="new-password" minlength="8" required></label>
+    <label>New password again<input id="pw-new2" type="password" autocomplete="new-password" minlength="8" required></label>
+    <p class="hint err-text" id="pw-err"></p>
+    <div class="row gap end"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Change password</button></div>
+  </form>
+</div>
+
+<div id="users-dialog" class="modal" hidden>
+  <form method="dialog" class="wide">
+    <h3 class="row">Users <span class="flex"></span><button type="button" class="small" id="users-add">＋ User</button></h3>
+    <table class="users-table"><thead><tr><th>User</th><th>Role</th><th>Last sign-in</th><th></th></tr></thead><tbody id="users-body"></tbody></table>
+    <div id="user-edit" hidden>
+      <h3 id="ue-title">New user</h3>
+      <div class="grid2">
+        <label>User name<input id="ue-name" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        <label><span id="ue-pw-label">Password</span><input id="ue-pw" type="password" autocomplete="new-password"></label>
+        <label class="check span2"><input type="checkbox" id="ue-admin"> Admin (can manage users)</label>
+        <label class="check span2"><input type="checkbox" id="ue-disabled"> Disabled (can't sign in)</label>
+      </div>
+      <p class="hint err-text" id="ue-err"></p>
+      <div class="row gap end"><button type="button" id="ue-cancel">Cancel</button><button type="button" class="primary" id="ue-save">Save user</button></div>
+    </div>
+    <p class="hint">Each user has their own locations, settings and saved studies. Station templates are shared.</p>
+    <div class="row gap end"><button type="button" data-close>Close</button></div>
+  </form>
+</div>
 
 <div id="editor" class="modal" hidden>
   <form id="site-form">

@@ -233,6 +233,17 @@ if [ $SERVICE -eq 1 ]; then
 	elif have openrc-run; then INIT=openrc
 	else warn "no systemd or OpenRC found: not installing a service (see docs/INSTALL.md to run it yourself)"; fi
 fi
+# propmap-user: manage accounts from the shell (run as root; works as the service user on its data)
+cat >/usr/local/bin/propmap-user <<EOF
+#!/bin/sh
+# Manage PropMap accounts. Written by deploy/install.sh.
+[ "\$(id -u)" = 0 ] || { echo "run it as root (sudo propmap-user ...)" >&2; exit 1; }
+set -a; . $ENV_FILE; set +a
+cd /
+exec runuser -u $SVC_USER -- env PYTHONPATH=$APP_DIR/src $APP_DIR/.venv/bin/python -m propmap.users "\$@"
+EOF
+chmod 755 /usr/local/bin/propmap-user
+
 case $INIT in
 	systemd)
 		log "systemd unit propmap.service"
@@ -254,7 +265,7 @@ case $INIT in
 esac
 if [ "$INIT" != none ]; then
 	i=0
-	until curl -fs -o /dev/null "http://$( [ "$LISTEN_HOST" = 0.0.0.0 ] && echo 127.0.0.1 || echo "$LISTEN_HOST"):$LISTEN_PORT/api/settings"; do
+	until curl -fs -o /dev/null "http://$( [ "$LISTEN_HOST" = 0.0.0.0 ] && echo 127.0.0.1 || echo "$LISTEN_HOST"):$LISTEN_PORT/api/version"; do
 		i=$((i + 1)); [ $i -lt 30 ] || die "PropMap did not start; see: $( [ $INIT = systemd ] && echo 'journalctl -u propmap' || echo '/var/log/propmap.log')"
 		sleep 1
 	done
@@ -280,6 +291,10 @@ if [ -n "$DOMAIN" ]; then
 	UPSTREAM="http://$( [ "$LISTEN_HOST" = 0.0.0.0 ] && echo 127.0.0.1 || echo "$LISTEN_HOST"):$LISTEN_PORT"
 
 	AUTH_CONF=""
+	if [ -z "$AUTH_USER" ] && [ -s /etc/nginx/propmap.htpasswd ]; then   # keep a login set up earlier
+		AUTH_CONF="    auth_basic \"PropMap\";
+    auth_basic_user_file /etc/nginx/propmap.htpasswd;"
+	fi
 	if [ -n "$AUTH_USER" ]; then
 		HTPASSWD=/etc/nginx/propmap.htpasswd
 		if [ -t 0 ]; then
@@ -312,6 +327,7 @@ if [ -n "$DOMAIN" ]; then
     }"
 	ACME="    location ^~ /.well-known/acme-challenge/ {
         root $WEBROOT;
+        auth_basic off;   # Let's Encrypt must reach this without the login
     }"
 	write_http_only() {
 		cat >"$CONF" <<EOF

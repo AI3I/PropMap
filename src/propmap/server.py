@@ -1,5 +1,6 @@
 """PropMap web service: Longley-Rice coverage maps and path profiles."""
 import asyncio
+import math
 import json
 import os
 import threading
@@ -10,12 +11,14 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Response
-from fastapi.responses import FileResponse
+from contextvars import ContextVar
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analysis, coverage, engine, environment, lmr, store, terrain
+from . import analysis, auth, coverage, engine, environment, lmr, store, terrain
 from . import __version__
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -27,11 +30,168 @@ async def lifespan(_app):
     upgrade_templates()
     upgrade_templates_v3()
     upgrade_sites_v2()
+    setup_accounts()
     yield
 
 
 app = FastAPI(title="PropMap", version=__version__, docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
 _compute = asyncio.Semaphore(1)   # one study at a time: each already uses every core
+
+# ---------------------------------------------------------------- accounts
+# Every page and API call needs a signed-in user except the sign-in page itself and its assets.
+# The user is kept in a context variable so plain (threaded) endpoints can see who is asking.
+_user: ContextVar[Optional[dict]] = ContextVar("user", default=None)
+OPEN_PATHS = {"/api/login", "/api/version"}
+OWNED_KINDS = ("site", "settings", "saved")
+
+
+def me():
+    return _user.get()
+
+
+def uid():
+    u = _user.get()
+    return u["id"] if u else None
+
+
+def setup_accounts():
+    """First start with accounts: import the old nginx login (keeping its passwords) and give
+    everything saved so far to the first admin."""
+    path = os.environ.get("PROPMAP_IMPORT_HTPASSWD") or os.path.join(os.path.dirname(store.DB_PATH), "import.htpasswd")
+    names = auth.import_htpasswd(path)
+    if names:
+        print(f"PropMap: imported {', '.join(names)} from {path} as admin(s)", flush=True)
+    admins = auth.active_admins()
+    if admins:
+        first = sorted(admins, key=lambda u: u["created"])[0]
+        store.adopt_unowned(OWNED_KINDS, first["id"])
+        old = store.get_item("settings", "default", first["id"])   # settings used to be one shared row
+        if old and not store.get_item("settings", first["id"], first["id"]):
+            store.put_item("settings", {**old, "id": first["id"]}, first["id"])
+    elif not auth.user_count():
+        print("PropMap: no users yet. Add an admin with:  propmap-user add NAME --admin", flush=True)
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    path = request.url.path
+    user = auth.session_user(request.cookies.get(auth.SESSION_COOKIE))
+    if user is None and path.startswith("/api/") and path not in OPEN_PATHS:
+        return JSONResponse({"detail": "sign in first"}, status_code=401)
+    token = _user.set(user)
+    try:
+        return await call_next(request)
+    finally:
+        _user.reset(token)
+
+
+def _admin():
+    u = me()
+    if not u or not u["admin"]:
+        raise HTTPException(403, "only an admin can do that")
+    return u
+
+
+class LoginReq(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/login")
+async def api_login(req: LoginReq, request: Request, response: Response):
+    token = await asyncio.to_thread(auth.sign_in, req.username, req.password)
+    if not token:
+        await asyncio.sleep(1)   # slow down guessing
+        raise HTTPException(401, "wrong user name or password")
+    secure = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(auth.SESSION_COOKIE, token, max_age=auth.SESSION_DAYS * 86400, httponly=True,
+                        samesite="lax", secure=secure, path="/")
+    return {"ok": True}
+
+
+@app.post("/api/logout")
+def api_logout(request: Request, response: Response):
+    auth.sign_out(request.cookies.get(auth.SESSION_COOKIE))
+    response.delete_cookie(auth.SESSION_COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/me")
+def api_me():
+    return me()
+
+
+class PasswordReq(BaseModel):
+    current: str
+    new: str
+
+
+@app.put("/api/me/password")
+def api_my_password(req: PasswordReq, request: Request, response: Response):
+    u = me()
+    if not auth.sign_in(u["username"], req.current):
+        raise HTTPException(400, "the current password is wrong")
+    try:
+        auth.update_user(u["id"], password=req.new)
+    except ValueError as e:
+        _bad(e)
+    token = auth.sign_in(u["username"], req.new)   # the change signs out every session: start a new one here
+    secure = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(auth.SESSION_COOKIE, token, max_age=auth.SESSION_DAYS * 86400, httponly=True,
+                        samesite="lax", secure=secure, path="/")
+    return {"ok": True}
+
+
+class UserReq(BaseModel):
+    username: Optional[str] = None
+    password: Optional[str] = None
+    admin: Optional[bool] = None
+    disabled: Optional[bool] = None
+
+
+@app.get("/api/users")
+def api_users():
+    _admin()
+    return auth.list_users()
+
+
+@app.post("/api/users")
+def api_user_add(req: UserReq):
+    _admin()
+    try:
+        return auth.add_user(req.username, req.password, bool(req.admin))
+    except ValueError as e:
+        _bad(e)
+
+
+@app.put("/api/users/{user_id}")
+def api_user_update(user_id: str, req: UserReq):
+    a = _admin()
+    target = auth.get_user(user_id) or _bad("no such user")
+    losing_admin = (req.admin is False or req.disabled is True) and target["admin"] and not target["disabled"]
+    if losing_admin and len(auth.active_admins()) <= 1:
+        _bad("that would leave no admin: make someone else an admin first")
+    if user_id == a["id"] and req.disabled:
+        _bad("you can't disable your own account")
+    try:
+        return auth.update_user(user_id, req.username, req.password, req.admin, req.disabled)
+    except ValueError as e:
+        _bad(e)
+
+
+@app.delete("/api/users/{user_id}")
+def api_user_delete(user_id: str):
+    a = _admin()
+    target = auth.get_user(user_id) or _bad("no such user")
+    if user_id == a["id"]:
+        _bad("you can't delete your own account")
+    if target["admin"] and not target["disabled"] and len(auth.active_admins()) <= 1:
+        _bad("that would leave no admin")
+    for s in store.list_items("saved", user_id):
+        coverage.delete_saved(s["id"])
+    store.delete_owned(user_id)
+    auth.delete_user(user_id)
+    return {"ok": True}
 
 
 class Model(BaseModel):
@@ -102,11 +262,17 @@ async def api_coverage(req: CoverageReq):
             if req.auto_radius:
                 radius, auto = await asyncio.to_thread(coverage.estimate_reach, req.sites, req.model.model_dump(),
                                                        req.rx.model_dump(), req.classes, req.modes, req.units)
+                if req.resolution_m:   # a picked cell size caps the radius at what the cell limit allows
+                    cap = req.resolution_m * math.sqrt(coverage.MAX_CELLS) / 2000
+                    if radius > cap:
+                        radius = cap
+                        auto["capped_by_resolution"] = True
             st = await asyncio.to_thread(coverage.run_study, req.sites, req.model.model_dump(),
                                          req.rx.model_dump(), radius, req.resolution_m,
                                          classes=req.classes, modes=req.modes)
         except ValueError as e:
             _bad(e)
+    st.owner = uid()
     out = st.summary()
     if auto:
         out["auto_radius"] = auto
@@ -114,18 +280,27 @@ async def api_coverage(req: CoverageReq):
     return out
 
 
+
 def _study(sid):
     st = coverage.get_study(sid)
     if not st:
         raise HTTPException(404, "study expired; run it again")
+    owner = getattr(st, "owner", None)
+    if owner and owner != uid() and not (me() or {}).get("admin"):
+        raise HTTPException(404, "study expired; run it again")
     return st
+
+
+def _hide(v):
+    """hide=2,5 -> (2, 5): legend entries to leave off the map."""
+    return tuple(int(x) for x in v.split(",") if x.strip().isdigit())
 
 
 @app.get("/api/coverage/{sid}.png")
 def api_png(sid: str, mode: str = "signal", min_dbm: Optional[float] = None, max_dbm: Optional[float] = None,
-            step_db: float = 6):
+            step_db: float = 6, hide: str = "", scale: str = "db"):
     try:
-        png, _ = _study(sid).render(mode, min_dbm, max_dbm, step_db)
+        png, _ = _study(sid).render(mode, min_dbm, max_dbm, step_db, _hide(hide), scale)
     except KeyError:
         raise HTTPException(404, f"no such view: {mode}")
     return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
@@ -133,22 +308,32 @@ def api_png(sid: str, mode: str = "signal", min_dbm: Optional[float] = None, max
 
 @app.get("/api/coverage/{sid}/legend")
 def api_legend(sid: str, mode: str = "signal", min_dbm: Optional[float] = None, max_dbm: Optional[float] = None,
-               step_db: float = 6):
+               step_db: float = 6, hide: str = "", scale: str = "db"):
     try:
-        return _study(sid).render(mode, min_dbm, max_dbm, step_db)[1]
+        return _study(sid).render(mode, min_dbm, max_dbm, step_db, _hide(hide), scale)[1]
     except KeyError:
         raise HTTPException(404, f"no such view: {mode}")
 
 
 @app.get("/api/coverage/{sid}.kmz")
 def api_kmz(sid: str, mode: str = "signal", min_dbm: Optional[float] = None, max_dbm: Optional[float] = None,
-            step_db: float = 6):
+            step_db: float = 6, hide: str = "", scale: str = "db"):
     try:
-        data = _study(sid).kmz(mode, min_dbm, max_dbm, step_db)
+        data = _study(sid).kmz(mode, min_dbm, max_dbm, step_db, _hide(hide), scale)
     except KeyError:
         raise HTTPException(404, f"no such view: {mode}")
     return Response(data, media_type="application/vnd.google-earth.kmz",
                     headers={"Content-Disposition": f'attachment; filename="coverage-{sid}.kmz"'})
+
+
+@app.get("/api/coverage/{sid}/contours")
+async def api_contours(sid: str, cls: str, mode: str):
+    st = _study(sid)
+    c = next((x for x in st.classes if x["key"] == cls), None)
+    m = next((x for x in st.modes if x["key"] == mode), None)
+    if c is None or m is None:
+        raise HTTPException(404, "no such station type or mode in this study")
+    return await asyncio.to_thread(st.contours, c, m)
 
 
 @app.get("/api/coverage/{sid}/at")
@@ -259,7 +444,7 @@ async def api_profile(req: ProfileReq):
 
 @app.get("/api/sites")
 def sites_list():
-    return store.list_items("site")
+    return store.list_items("site", uid())
 
 
 @app.put("/api/sites")
@@ -267,12 +452,12 @@ def sites_put(doc: dict[str, Any]):
     for k in ("name", "lat", "lon"):
         if k not in doc:
             _bad(f"missing {k}")
-    return store.put_item("site", {k: v for k, v in doc.items() if k not in LEGACY_SITE_FIELDS})
+    return store.put_item("site", {k: v for k, v in doc.items() if k not in LEGACY_SITE_FIELDS}, uid())
 
 
 @app.delete("/api/sites/{item_id}")
 def sites_delete(item_id: str):
-    store.delete_item("site", item_id)
+    store.delete_item("site", item_id, uid())
     return {"ok": True}
 
 
@@ -428,7 +613,8 @@ def api_coord_levels(f: float):
 
 @app.get("/api/version")
 def api_version():
-    return {"version": __version__}
+    return {"version": __version__, "max_cells": coverage.MAX_CELLS, "auto_cells": coverage.AUTO_CELLS,
+            "sec_per_mcell": coverage.SEC_PER_MCELL}
 
 
 # Place search (address, city, ZIP...) through OpenStreetMap's Nominatim. Its usage policy asks
@@ -479,18 +665,70 @@ def api_geocode(q: str):
 
 @app.get("/api/settings")
 def settings_get():
-    return store.get_item("settings", "default") or {}
+    return store.get_item("settings", uid(), uid()) or {}
 
 
 @app.put("/api/settings")
 def settings_put(doc: dict[str, Any]):
-    doc["id"] = "default"
-    return store.put_item("settings", doc)
+    doc["id"] = uid()
+    return store.put_item("settings", doc, uid())
+
+
+# ---- saved studies: a study you keep (named), stored with its grids so it opens without re-running
+
+class SaveReq(BaseModel):
+    study_id: str
+    name: str
+
+
+@app.get("/api/saved")
+def saved_list():
+    return sorted(store.list_items("saved", uid()), key=lambda d: -d.get("created", 0))
+
+
+@app.post("/api/saved")
+async def saved_add(req: SaveReq):
+    st = _study(req.study_id)
+    name = req.name.strip()[:80] or "Study"
+    sid = os.urandom(6).hex()
+    await asyncio.to_thread(coverage.save_kept, st, sid)
+    f = st.model.get("freq_mhz")
+    doc = {"id": sid, "name": name, "created": time.time(), "study_type": st.model.get("study_type"),
+           "sites": [x.get("name") for x in st.sites], "freq_mhz": f, "radius_km": st.radius_km,
+           "resolution_m": round(st.res_m, 1)}
+    return store.put_item("saved", doc, uid())
+
+
+@app.put("/api/saved/{item_id}")
+def saved_rename(item_id: str, doc: dict[str, Any]):
+    cur = store.get_item("saved", item_id, uid()) or _bad("no such saved study")
+    return store.put_item("saved", {**cur, "name": str(doc.get("name") or cur["name"]).strip()[:80]}, uid())
+
+
+@app.delete("/api/saved/{item_id}")
+def saved_delete(item_id: str):
+    if store.get_item("saved", item_id, uid()):
+        coverage.delete_saved(item_id)
+        store.delete_item("saved", item_id, uid())
+    return {"ok": True}
+
+
+@app.post("/api/saved/{item_id}/open")
+async def saved_open(item_id: str):
+    if not store.get_item("saved", item_id, uid()):
+        _bad("no such saved study")
+    st = await asyncio.to_thread(coverage.open_kept, item_id)
+    if st is None:
+        _bad("this saved study's data is missing")
+    st.owner = uid()
+    return {**st.summary(), "site_details": st.sites}
 
 
 @app.get("/")
-def index():
-    return FileResponse(os.path.join(STATIC, "index.html"))
+def index(request: Request):
+    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) is None:
+        return FileResponse(os.path.join(STATIC, "login.html"), headers={"Cache-Control": "no-store"})
+    return FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-store"})
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")

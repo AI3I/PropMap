@@ -72,7 +72,7 @@ output { padding: 6px 0; color: var(--ink); }
 #mapwrap { flex: 1; position: relative; min-width: 0; }
 #map { position: absolute; inset: 0; }
 #map.picking { cursor: crosshair; }
-#readout { position: absolute; left: 10px; bottom: 22px; z-index: 500; background: #141a24e6; color: #e8ecf2;
+#readout { position: absolute; left: 0; top: 0; z-index: 700; background: #141a24e6; color: #e8ecf2;
   padding: 6px 10px; border-radius: 6px; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
   pointer-events: none; white-space: pre; display: none; }
 #status { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 600;
@@ -84,6 +84,11 @@ output { padding: 6px 0; color: var(--ink); }
 .lg { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 1px 0; }
 .lg i { width: 22px; height: 12px; border-radius: 2px; flex: none; }
 .lg em { color: var(--muted); font-style: normal; margin-left: auto; }
+button.lg { width: 100%; border: 0; background: none; text-align: left; cursor: pointer; border-radius: 4px; font: inherit; font-size: 12.5px; color: inherit; padding: 2px 4px; margin: 0 -4px; }
+button.lg:hover { background: #eef2f7; }
+button.lg.off { color: var(--muted); text-decoration: line-through; }
+button.lg.off i { background: repeating-linear-gradient(45deg, #ddd 0 3px, #fff 3px 6px) !important; outline: 1px solid #ccc; }
+.lg-hint { margin-top: 4px; font-size: 11.5px; }
 #summary { font-size: 12.5px; color: var(--muted); }
 #summary table { width: 100%; border-collapse: collapse; margin-top: 6px; }
 #summary td { padding: 2px 0; color: var(--ink); }
@@ -337,3 +342,56 @@ header button.primary.stale { box-shadow: 0 0 0 2px #ffb300; }
 .mc-body .mc-tech { grid-column: 1 / -1; }
 .mc-body output { display: block; font-weight: 600; padding: 5px 0; }
 .mc-body .meta { font-size: 11.5px; color: var(--muted); }
+.ring-table { border-collapse: collapse; margin: 6px 0 8px; font-size: 12.5px; width: 100%; table-layout: fixed; }
+.ring-table th:not(:first-child), .ring-table td:not(:first-child) { width: 74px; padding-right: 0; }
+.ring-table td:first-child .ring-li { white-space: normal; }
+.ring-table th label { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; white-space: nowrap; font-weight: 600; }
+.ring-table th label .ring-li i { margin: 0; }
+.ring-table th:first-child { vertical-align: bottom; }
+.ring-table th { text-align: left; font-weight: 600; padding: 2px 8px 4px 0; white-space: nowrap; }
+.ring-table td { padding: 1px 8px 1px 0; }
+.ring-table td:not(:first-child), .ring-table th:not(:first-child) { text-align: center; }
+.ring-li { color: var(--c); font-weight: 600; white-space: nowrap; }
+.ring-li::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--c); margin-right: 5px; vertical-align: -1px; }
+.ring-li i { display: inline-block; width: 18px; margin-right: 5px; vertical-align: middle; border-top: 3px solid var(--c); }
+.ring-li i.usable { border-top-style: dashed; }
+.ring-table th .ring-li::before { display: none; }
+.leaflet-control-layers-overlays { max-height: 50vh; overflow-y: auto; }
+#s-res-note { margin-top: 4px; font-size: 11.5px; }
+#s-res-note.warn { color: #b45309; }
+
+/* account menu, users, saved studies */
+.user-menu { position: relative; }
+#user-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 3000; background: #fff; border: 1px solid var(--line);
+  border-radius: 8px; box-shadow: 0 8px 24px #0003; min-width: 190px; padding: 4px; }
+#user-pop[hidden] { display: none; }
+#user-pop button { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--ink); padding: 7px 10px; border-radius: 5px; }
+#user-pop button:hover { background: #eef2f7; filter: none; }
+.modal form.wide { width: min(640px, 96vw); }
+.row.end { justify-content: flex-end; }
+.err-text { color: var(--danger); min-height: 1em; }
+.users-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0 10px; }
+.users-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.users-table td { padding: 5px 6px; border-bottom: 1px solid var(--line); }
+.users-table td:last-child { text-align: right; white-space: nowrap; }
+.users-table .off { color: var(--muted); text-decoration: line-through; }
+#saved-box:empty { display: none; }
+.saved-list { list-style: none; margin: 4px 0 12px; padding: 0; }
+.saved-list li { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.saved-list .nm { flex: 1; min-width: 0; }
+.saved-list .nm b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.saved-list .nm span { color: var(--muted); font-size: 12px; }
+.saved-list button { padding: 2px 7px; font-size: 12px; }
+/* the map's layer menu: keep the app's form styling out of it (radios and checkboxes inline with their names) */
+.leaflet-control-layers label { display: block; font-size: 13px; color: var(--ink); margin: 2px 0; }
+.leaflet-control-layers label > span { display: flex; align-items: center; gap: 6px; }
+.leaflet-control-layers input { width: auto; padding: 0; border: 0; margin: 0; flex: none; }
+.leaflet-control-layers.layers-panel { max-height: 70vh; overflow-y: auto; padding: 8px 10px; box-shadow: 0 6px 20px #0003; }
+.leaflet-control-layers.layers-panel[hidden] { display: none; }
+.tpl-band { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 0 2px; padding-top: 6px; border-top: 1px solid var(--line); }
+.templates .tpl-band:first-of-type { border-top: 0; padding-top: 0; }
+.lk-radios-h { font-size: 12px; color: var(--muted); margin: 4px 0 4px; }
+label.lk-radio { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 6px; align-items: center; color: var(--ink); margin-bottom: 4px; }
+label.lk-radio > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+label.lk-radio > select { margin-top: 0; min-width: 0; }
+#lk-radios { max-height: 40vh; overflow-y: auto; margin-bottom: 6px; }
