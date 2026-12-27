@@ -6,7 +6,7 @@
 #   sudo ./deploy/install.sh --domain propmap.example.org --email you@example.org --auth admin
 #
 # Re-run to upgrade: saved locations, radios and the terrain cache are kept.
-# Supported: Debian / Ubuntu / Raspberry Pi OS, Fedora / RHEL / Rocky / AlmaLinux,
+# Supported: Debian / Ubuntu, Fedora / RHEL / Rocky / AlmaLinux,
 # openSUSE, Arch, Alpine. systemd or OpenRC; no init system works with --no-service.
 # Run with --help for every option.
 set -eu
@@ -35,7 +35,7 @@ Usage: sudo ./deploy/install.sh [options]
 Service
   --host ADDR         listen address (default 127.0.0.1; use 0.0.0.0 without a proxy)
   --port N            listen port (default 8095)
-  --max-cells N       cap on cells per study (default: 300000 on 4 cores or fewer, else 1500000)
+  --max-cells N       cap on cells per study (default 4000000)
   --no-service        build and install only; don't set up systemd / OpenRC
   --no-deps           don't install system packages (they must already be present)
   --portable          build for any CPU of this architecture (not just this one)
@@ -204,7 +204,6 @@ if [ $SELFTEST -eq 1 ]; then
 fi
 
 # ---------------------------------------------------------------- settings
-if [ -z "$MAX_CELLS" ] && [ ! -f "$ENV_FILE" ] && [ "$(nproc 2>/dev/null || echo 8)" -le 4 ]; then MAX_CELLS=300000; fi
 if [ ! -f "$ENV_FILE" ]; then
 	log "writing $ENV_FILE"
 	cat >"$ENV_FILE" <<EOF
@@ -221,7 +220,23 @@ else
 	[ -n "$PORT" ] && set_env PROPMAP_PORT "$PORT"
 	[ -n "$MAX_CELLS" ] && set_env PROPMAP_MAX_CELLS "$MAX_CELLS"
 fi
-chmod 644 "$ENV_FILE"
+# Password-reset emails need the public address (links point there) and a mail server (yours to fill in).
+if [ -n "$DOMAIN" ] && ! grep -q '^PROPMAP_PUBLIC_URL=' "$ENV_FILE"; then
+	if [ -n "$EMAIL" ] || [ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]; then scheme=https; else scheme=http; fi
+	echo "PROPMAP_PUBLIC_URL=$scheme://$DOMAIN" >>"$ENV_FILE"
+fi
+if ! grep -q 'PROPMAP_SMTP_HOST' "$ENV_FILE"; then
+	cat >>"$ENV_FILE" <<'EOF'
+# Password reset by email: fill these in and restart (see docs/INSTALL.md, Accounts).
+#PROPMAP_SMTP_HOST=smtp.example.org
+#PROPMAP_SMTP_PORT=587
+#PROPMAP_SMTP_TLS=starttls
+#PROPMAP_SMTP_USER=propmap@example.org
+#PROPMAP_SMTP_PASSWORD=
+#PROPMAP_SMTP_FROM="PropMap <propmap@example.org>"
+EOF
+fi
+chmod 600 "$ENV_FILE"   # may hold the mail password; only root (systemd, OpenRC, propmap-user) reads it
 relabel "$APP_DIR" "$DATA_DIR" "$ENV_FILE"
 . "$ENV_FILE"
 LISTEN_HOST=${PROPMAP_HOST:-127.0.0.1}; LISTEN_PORT=${PROPMAP_PORT:-8095}

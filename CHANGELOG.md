@@ -1,5 +1,93 @@
 # Changelog
 
+## 1.3.0 — 2026-12-27
+
+- **Password reset by email**: "Forgot your password?" on the sign-in page emails a one-hour,
+  single-use link, through an SMTP server set in `/etc/propmap.env`. Users set their address under
+  the account menu → Profile; administrators in Manage users; `propmap-user email NAME ADDRESS`
+  from the shell.
+  `/etc/propmap.env` is now readable by root only.
+- **Shared locations**: tick *Shared* on a location and every user sees and can edit it; only its
+  owner or an administrator can unshare or delete it. A deleted user's shared locations pass to the
+  administrator.
+- Coverage outlines start off for a new study (lines you switch on stay on).
+- Other locations are simply on or off (Settings → Map defaults, the Layers menu, Results); a
+  study no longer hides them.
+- Link planner: no locations are picked until you choose them.
+- **Station types and TSB-88 criteria per study, defaults per band.** The Study tab has *Station types*
+  and *Coverage criteria* for this study; Settings has *Station defaults by band* and the default
+  criteria. Changing a study's band brings that band's station values along (built-in: typical
+  radios per band, e.g. 25 W mobiles on 1.25 m, 1 W handhelds on 23 cm); **↺ Band defaults**
+  restores them. Station types saved before become the defaults for their band.
+- **✎ Edit** button on each row of the Sites list.
+- **＋ Location** on the Sites list: type a place's coordinates (or grid square). Pasting a
+  coordinate pair, decimal or degrees/minutes/seconds, into Latitude fills both boxes.
+- Coordinates also shown in degrees/minutes/seconds, and in **NAD83** (the FCC's and coordinators'
+  datum, converted from GPS/WGS84 with NGS parameters; about 2 m apart) in the location editor,
+  pin popups and the locations CSV.
+- **Plus Codes** (Open Location Code) for every location: shown in the editor, popups, search
+  results and CSV; search and the Latitude box accept full codes, short codes near the map view,
+  or a short code with a place name. Computed locally from the open spec.
+- **Settings → Units:** distance and height (imperial or metric), power (W or dBm), antenna gain
+  (dBi or dBd), coordinates (decimal or degrees/minutes/seconds) and datum (WGS84 or NAD83). Forms
+  take the chosen units (or a value typed with its unit: "47 dBm", "0 dBd") and text shows them
+  first with the other in parentheses ("98 ft (30 m)", "50 W (47 dBm)"). Saved with your account;
+  the header toggle is gone. Stored values don't change.
+- Handheld antenna gain starts at the band's TSB-88 figure (−7.85 dBi on 2 m, −3.85 dBi on 70 cm)
+  instead of a gray "TSB-88" placeholder.
+- Data-mode thresholds are labeled as estimates (TSB-88 has none for data).
+- Side-panel hints moved into **?** buttons beside their headings (hover or tap to read),
+  including the live ones (clutter and noise losses, band notes, coordination contour levels,
+  receiver threshold, link assumptions, display mode), which always show the current figures;
+  the panel is a little wider.
+- Printable report: the map frames where coverage is usable (not the whole study square, which an
+  Auto radius makes far larger), at finer zoom steps; the page is as wide on screen as on paper,
+  so printing keeps the map centered with its base map drawn; site names
+  moved from labels over the coverage to a key under the map (numbered dots for several sites).
+- Printable report: coverage outlines can be switched on per station type × mode (reliable / usable),
+  starting with those on in PropMap, with a key on the printout; it uses PropMap's base map
+  (topographic, streets, satellite) and place-names setting, and can change both. The switches
+  don't print.
+- Import CSV / JSON styled like the other buttons.
+- **Plain** base map (Esri Light Gray Canvas): pale land and faint roads, no forests or shading, so
+  a study stands out; town names and county lines come from the place-names layer. In the Layers
+  menu, Settings → Map defaults and the printable report. Base maps are listed Plain, Streets,
+  Topographic, Satellite everywhere.
+- Printable report: Letter / A4 / Legal and Portrait / Landscape (landscape gives page 1 to the
+  map, full width and height, keys in a strip under it, or beside it on Legal; sets the print orientation; remembered). Printouts are
+  tighter (smaller type and spacing, settings in three columns): two pages either way. The
+  Summary is folded into one *Coverage by station type* table, each station type's power, gain
+  and height in its column heading, instead of repeating the same ranges twice.
+- Printable report: legend color bands, site dots and the outline key print in color (browsers
+  leave backgrounds out of printouts unless asked).
+- Map hover readout shows the ground elevation after the grid square once the pointer rests.
+- Pages ask for their scripts and stylesheets by version, so a browser never keeps stale copies
+  after an update; the printable report opens at /report.
+- Every action button is colored: blue filled for the main action, blue outline for the rest
+  (including Cancel, Close and the Auto toggles), red for delete.
+- New accounts start with 10 example locations to try: six mountaintops (Everest, Denali, Whitney,
+  Pikes Peak, Mitchell, Washington) and four skyscrapers with the antenna at the roof (Burj
+  Khalifa, Empire State, Willis Tower, CN Tower). Added once; delete them like any location.
+- "Administrator" instead of "admin" throughout.
+- Auto radius / resolution hide the slider (nothing looks picked) and say what Auto does; **↺ Use
+  defaults** on the Study tab puts both back to Settings → Study defaults.
+- Consistent numbers: levels, losses, gains and power show at most one decimal (−113 dBm,
+  −71.5 dBm, 2.5 W); distances one decimal, radii whole. Model percentages labeled "(%)".
+- Buttons: blue for each panel's main action, blue outline for other actions (Save study,
+  Download KMZ, Printable report, Save as defaults…), red for delete.
+- **Settings → Map defaults**: base map (Topographic / Streets / Satellite), place names, other
+  locations during a study and grid squares. **Study defaults**: where the Radius and Resolution
+  sliders start. Moving a slider now changes only the next study, not your saved defaults.
+- Users have a **name and callsign** (account menu → Profile; Manage users; `propmap-user name` /
+  `callsign`). Shared locations show the owner's callsign. `PUT /api/me/email` became
+  `PUT /api/me/profile`.
+- Raspberry Pi is no longer a target: the installer's 300,000-cell cap for small machines and the
+  Pi notes are gone. The default cell limit is now 4 million (it was 1.5 million).
+- The Run / Re-run coverage buttons turn orange when settings have changed since the study (no
+  extra note). Cells default to 200 ft until you pick a size.
+- A study's map and legend are fetched again if the server is briefly unreachable (a restart right
+  as a study finished left the map blank).
+
 ## 1.2.0 — 2026-12-21
 
 - **Accounts**: a sign-in page, users with their own locations, settings and saved studies, and

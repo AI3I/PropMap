@@ -24,6 +24,12 @@ def _conn():
         id TEXT PRIMARY KEY, username TEXT UNIQUE COLLATE NOCASE, pw TEXT, admin INTEGER DEFAULT 0,
         disabled INTEGER DEFAULT 0, created REAL, last_login REAL)""")
     c.execute("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id TEXT, expires REAL)")
+    cols = [r[1] for r in c.execute("PRAGMA table_info(users)")]
+    for col in ("email", "name", "callsign"):
+        if col not in cols:
+            c.execute(f"ALTER TABLE users ADD COLUMN {col} TEXT")
+    # password-reset links: only a hash of the token is kept; one hour, single use
+    c.execute("CREATE TABLE IF NOT EXISTS resets (token_hash TEXT PRIMARY KEY, user_id TEXT, expires REAL)")
     return c
 
 
@@ -122,17 +128,26 @@ def check_password(pw, stored):
 
 def _row(r):
     return None if r is None else {"id": r[0], "username": r[1], "admin": bool(r[3]), "disabled": bool(r[4]),
-                                   "created": r[5], "last_login": r[6]}
+                                   "created": r[5], "last_login": r[6], "email": r[7] or "", "name": r[8] or "",
+                                   "callsign": r[9] or ""}
+
+
+_COLS = "id, username, pw, admin, disabled, created, last_login, email, name, callsign"
+
+
+def display_name(u):
+    """How a user is shown to others: their callsign, else their user name."""
+    return (u or {}).get("callsign") or (u or {}).get("username", "?")
 
 
 def list_users():
     with store._lock, _conn() as c:
-        return [_row(r) for r in c.execute("SELECT * FROM users ORDER BY username COLLATE NOCASE")]
+        return [_row(r) for r in c.execute(f"SELECT {_COLS} FROM users ORDER BY username COLLATE NOCASE")]
 
 
 def get_user(uid):
     with store._lock, _conn() as c:
-        return _row(c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone())
+        return _row(c.execute(f"SELECT {_COLS} FROM users WHERE id=?", (uid,)).fetchone())
 
 
 def user_count():
@@ -147,26 +162,55 @@ def _check_name(name):
     return name
 
 
+def _check_email(email):
+    email = (email or "").strip()
+    if email and (len(email) > 254 or email.count("@") != 1 or "." not in email.split("@")[1] or any(ch.isspace() for ch in email)):
+        raise ValueError("that doesn't look like an email address")
+    return email or None
+
+
+def _check_person(name):
+    name = " ".join((name or "").split())
+    if len(name) > 80:
+        raise ValueError("names are at most 80 characters")
+    return name or None
+
+
+def _check_call(call):
+    call = (call or "").strip().upper()
+    if call and not (3 <= len(call) <= 12 and set(call) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-")):
+        raise ValueError("callsigns are 3–12 letters, digits or /")
+    return call or None
+
+
 def _check_pw(pw):
     if len(pw or "") < 8:
         raise ValueError("passwords need at least 8 characters")
     return pw
 
 
-def add_user(username, password=None, admin=False, pw_hash=None):
+def add_user(username, password=None, admin=False, pw_hash=None, email=None, name=None, callsign=None):
     username = _check_name(username)
+    email, name, callsign = _check_email(email), _check_person(name), _check_call(callsign)
     pw = pw_hash or hash_password(_check_pw(password))
     uid = secrets.token_hex(5)
     try:
         with store._lock, _conn() as c:
-            c.execute("INSERT INTO users VALUES (?,?,?,?,0,?,NULL)", (uid, username, pw, int(bool(admin)), time.time()))
+            c.execute("INSERT INTO users (id, username, pw, admin, disabled, created, email, name, callsign) VALUES (?,?,?,?,0,?,?,?,?)",
+                      (uid, username, pw, int(bool(admin)), time.time(), email, name, callsign))
     except sqlite3.IntegrityError:
         raise ValueError(f"there is already a user called {username}")
     return get_user(uid)
 
 
-def update_user(uid, username=None, password=None, admin=None, disabled=None):
+def update_user(uid, username=None, password=None, admin=None, disabled=None, email=None, name=None, callsign=None):
     sets, args = [], []
+    if name is not None:
+        sets.append("name=?"); args.append(_check_person(name))
+    if callsign is not None:
+        sets.append("callsign=?"); args.append(_check_call(callsign))
+    if email is not None:
+        sets.append("email=?"); args.append(_check_email(email))
     if username is not None:
         sets.append("username=?"); args.append(_check_name(username))
     if password:
@@ -181,6 +225,7 @@ def update_user(uid, username=None, password=None, admin=None, disabled=None):
                 c.execute(f"UPDATE users SET {', '.join(sets)} WHERE id=?", (*args, uid))
                 if password or disabled:   # a new password or a disabled account signs out everywhere
                     c.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+                    c.execute("DELETE FROM resets WHERE user_id=?", (uid,))
         except sqlite3.IntegrityError:
             raise ValueError(f"there is already a user called {username}")
     return get_user(uid)
@@ -188,6 +233,7 @@ def update_user(uid, username=None, password=None, admin=None, disabled=None):
 
 def delete_user(uid):
     with store._lock, _conn() as c:
+        c.execute("DELETE FROM resets WHERE user_id=?", (uid,))
         c.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
         c.execute("DELETE FROM users WHERE id=?", (uid,))
 
@@ -200,7 +246,7 @@ def active_admins():
 
 def sign_in(username, password):
     with store._lock, _conn() as c:
-        r = c.execute("SELECT * FROM users WHERE username=?", ((username or "").strip(),)).fetchone()
+        r = c.execute(f"SELECT {_COLS} FROM users WHERE username=?", ((username or "").strip(),)).fetchone()
     if r is None or r[4] or not check_password(password or "", r[2]):
         hash_password("x")   # same work either way, so timing doesn't tell which names exist
         return None
@@ -218,7 +264,7 @@ def session_user(token):
     if not token:
         return None
     with store._lock, _conn() as c:
-        r = c.execute("""SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
+        r = c.execute(f"""SELECT {', '.join('u.' + k.strip() for k in _COLS.split(','))} FROM sessions s JOIN users u ON u.id=s.user_id
                          WHERE s.token=? AND s.expires>? AND u.disabled=0""", (token, time.time())).fetchone()
     return _row(r)
 
@@ -241,3 +287,49 @@ def import_htpasswd(path):
                 add_user(name, pw_hash=h, admin=True)
                 names.append(name)
     return names
+
+
+# ---------------------------------------------------------------- password reset by email
+
+RESET_MINUTES = 60
+_last_reset = {}   # user id -> time of the last link sent (one per few minutes)
+
+
+def reset_request(login):
+    """For a user name or email address: (user, token) for a new one-hour reset link, or None (unknown,
+    disabled, no email, or a link was sent in the last 3 minutes). The caller says the same either way."""
+    login = (login or "").strip()
+    if not login:
+        return None
+    with store._lock, _conn() as c:
+        rows = c.execute(f"SELECT {_COLS} FROM users WHERE username=? OR email=? COLLATE NOCASE", (login, login)).fetchall()
+    if len(rows) != 1:
+        return None
+    u = _row(rows[0])
+    if u["disabled"] or not u["email"] or time.time() - _last_reset.get(u["id"], 0) < 180:
+        return None
+    _last_reset[u["id"]] = time.time()
+    token = secrets.token_urlsafe(32)
+    with store._lock, _conn() as c:
+        c.execute("DELETE FROM resets WHERE expires<? OR user_id=?", (time.time(), u["id"]))
+        c.execute("INSERT INTO resets VALUES (?,?,?)",
+                  (hashlib.sha256(token.encode()).hexdigest(), u["id"], time.time() + RESET_MINUTES * 60))
+    return u, token
+
+
+def reset_user(token):
+    """The user a reset link belongs to, if it's still good."""
+    with store._lock, _conn() as c:
+        r = c.execute("SELECT user_id FROM resets WHERE token_hash=? AND expires>?",
+                      (hashlib.sha256((token or "").encode()).hexdigest(), time.time())).fetchone()
+    u = r and get_user(r[0])
+    return u if u and not u["disabled"] else None
+
+
+def reset_password(token, password):
+    """Set a new password from a reset link (used up), signing the user out everywhere."""
+    u = reset_user(token)
+    if not u:
+        raise ValueError("this reset link has expired or was already used: ask for a new one")
+    update_user(u["id"], password=password)   # also removes sessions and reset links
+    return u

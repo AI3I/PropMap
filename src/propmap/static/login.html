@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<meta name="referrer" content="no-referrer">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PropMap · Sign in</title>
@@ -28,6 +29,9 @@
   button:disabled { opacity: .6; cursor: default; }
   .err { min-height: 20px; margin-top: 12px; color: #ff8a80; font-size: 13px; }
   .foot { margin-top: 8px; color: #5d687a; font-size: 12px; display: flex; justify-content: space-between; }
+  .link { width: auto; margin: 10px 0 0; padding: 0; background: none; color: #8ab4ff; font-weight: 400; font-size: 13px; }
+  .ok { min-height: 20px; margin-top: 12px; color: #9be29b; font-size: 13px; }
+  .card[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -62,12 +66,75 @@
   <input id="p" name="password" type="password" autocomplete="current-password" required>
   <button id="go" type="submit">Sign in</button>
   <div class="err" id="err" role="alert"></div>
-  <div class="foot"><span id="ver"></span><span>Ask your PropMap admin for an account</span></div>
+  <button type="button" class="link" id="forgot" hidden>Forgot your password?</button>
+  <div class="foot"><span id="ver"></span><span>Ask your PropMap administrator for an account</span></div>
+</form>
+
+<form class="card" id="fr" hidden>
+  <div class="brand"><span class="logo">◉</span> PropMap</div>
+  <div class="tag">Reset your password: we'll email a link to the address on your account.</div>
+  <label for="rl">User name or email address</label>
+  <input id="rl" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+  <button id="rgo" type="submit">Email me a link</button>
+  <div class="ok" id="rok" role="status"></div><div class="err" id="rerr" role="alert"></div>
+  <button type="button" class="link" data-back>← Back to sign in</button>
+</form>
+
+<form class="card" id="fn" hidden>
+  <div class="brand"><span class="logo">◉</span> PropMap</div>
+  <div class="tag" id="ntag">Choose a new password.</div>
+  <input id="nu" autocomplete="username" hidden>
+  <label for="n1">New password <span style="opacity:.7">(at least 8 characters)</span></label>
+  <input id="n1" type="password" autocomplete="new-password" minlength="8" required>
+  <label for="n2">New password again</label>
+  <input id="n2" type="password" autocomplete="new-password" minlength="8" required>
+  <button id="ngo" type="submit">Set password and sign in</button>
+  <div class="err" id="nerr" role="alert"></div>
+  <button type="button" class="link" data-back>← Back to sign in</button>
 </form>
 
 <script>
 const $ = (s) => document.querySelector(s);
-fetch("/api/version").then((r) => r.json()).then((v) => ($("#ver").textContent = `PropMap ${v.version}`)).catch(() => {});
+const show = (id) => document.querySelectorAll(".card").forEach((f) => (f.hidden = f.id !== id));
+const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+fetch("/api/version").then((r) => r.json()).then((v) => {
+  $("#ver").textContent = `PropMap ${v.version}`;
+  $("#forgot").hidden = !v.reset_by_email;
+}).catch(() => {});
+document.querySelectorAll("[data-back]").forEach((b) => (b.onclick = () => { show("f"); $("#u").focus(); }));
+$("#forgot").onclick = () => { $("#rl").value = $("#u").value; $("#rok").textContent = $("#rerr").textContent = ""; show("fr"); $("#rl").focus(); };
+$("#fr").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("#rgo").disabled = true; $("#rok").textContent = $("#rerr").textContent = "";
+  try {
+    const r = await post("/api/reset/request", { login: $("#rl").value });
+    if (r.ok) $("#rok").textContent = "If that matches an account with an email address, a link is on its way. It works once, for an hour.";
+    else $("#rerr").textContent = (await r.json().catch(() => ({}))).detail || "Couldn't send a link";
+  } catch { $("#rerr").textContent = "Can't reach PropMap right now"; }
+  $("#rgo").disabled = false;
+});
+// A reset link: /?reset=TOKEN. Take the token out of the address bar right away.
+const resetToken = new URLSearchParams(location.search).get("reset");
+if (resetToken) {
+  history.replaceState(null, "", "/");
+  show("fn");
+  post("/api/reset/check", { token: resetToken }).then(async (r) => {
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) { $("#ntag").textContent = `Choose a new password for ${j.username}.`; $("#nu").value = j.username; $("#n1").focus(); }
+    else { $("#nerr").textContent = j.detail || "This link doesn't work any more"; $("#ngo").disabled = true; }
+  });
+}
+$("#fn").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if ($("#n1").value !== $("#n2").value) { $("#nerr").textContent = "The passwords don't match."; return; }
+  $("#ngo").disabled = true; $("#nerr").textContent = "";
+  try {
+    const r = await post("/api/reset/confirm", { token: resetToken, password: $("#n1").value });
+    if (r.ok) { location.replace("/"); return; }
+    $("#nerr").textContent = (await r.json().catch(() => ({}))).detail || "Couldn't set the password";
+  } catch { $("#nerr").textContent = "Can't reach PropMap right now"; }
+  $("#ngo").disabled = false;
+});
 $("#f").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("#go").disabled = true; $("#err").textContent = "";

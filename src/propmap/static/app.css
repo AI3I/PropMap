@@ -15,7 +15,8 @@ header { display: flex; align-items: center; justify-content: space-between; gap
 .logo { color: #4ea1ff; }
 .tools { display: flex; gap: 8px; align-items: center; }
 .seg { display: inline-flex; border: 1px solid #33404f; border-radius: 6px; overflow: hidden; }
-header .seg button { border: 0; border-radius: 0; background: #222b38; color: #8b95a7; padding: 6px 10px; }
+header .seg button { border: 0; border-radius: 0; background: #222b38; color: #c3cad6; padding: 6px 10px; }
+header .seg button.on { background: #1f6feb; color: #fff; }
 header .seg button.on { background: #33404f; color: #fff; }
 
 button, .button { font: inherit; border: 1px solid var(--line); background: #fff; color: var(--ink);
@@ -23,13 +24,14 @@ button, .button { font: inherit; border: 1px solid var(--line); background: #fff
 header button { background: #222b38; color: #e8ecf2; border-color: #33404f; }
 button:hover, .button:hover { filter: brightness(0.96); }
 button.primary, header button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-button.danger { color: var(--danger); }
+button.secondary, .button.secondary { color: var(--accent); border-color: var(--accent); background: #eef4ff; font-weight: 500; }   /* other actions */
+button.danger { color: var(--danger); border-color: currentColor; }
 button.active { outline: 2px solid #4ea1ff; outline-offset: 1px; }
 button:disabled { opacity: .5; cursor: default; }
 button.small, .button.small { padding: 4px 9px; font-size: 12.5px; }
 
 main { flex: 1; display: flex; min-height: 0; }
-#panel { width: 380px; flex: none; background: var(--panel); border-right: 1px solid var(--line);
+#panel { width: 440px; flex: none; background: var(--panel); border-right: 1px solid var(--line);
   display: flex; flex-direction: column; min-height: 0; }
 .tabs { display: flex; border-bottom: 1px solid var(--line); }
 .tabs button { flex: 1; border: 0; border-radius: 0; background: none; padding: 10px; color: var(--muted);
@@ -38,7 +40,8 @@ main { flex: 1; display: flex; min-height: 0; }
 .tab { display: none; padding: 12px 14px; overflow-y: auto; overflow-x: hidden; flex: 1; min-height: 0; }
 .tab.on { display: block; }
 h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 14px 0 8px; }
-h3:first-child { margin-top: 0; }
+#panel h3 { margin-top: 24px; }
+#panel .tab > h3:first-child { margin-top: 0; }   /* only a tab's very first heading sits at the top */
 
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
 .span2 { grid-column: span 2; }
@@ -136,7 +139,6 @@ button.lg.off i { background: repeating-linear-gradient(45deg, #ddd 0 3px, #fff 
 
 .wrap { flex-wrap: wrap; }
 label.check { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 13px; margin-bottom: 10px; }
-h3.row { margin-top: 18px; }
 #ed-custom[hidden] { display: none; }
 .radio { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
 .radio:hover { background: #f1f4f8; }
@@ -264,7 +266,8 @@ table.bydist th:first-child, table.bydist td:first-child { text-align: left; }
 .leaflet-tooltip.tx-label { font-weight: 650; }
 .run-row { margin-top: 14px; }
 .run-row .primary { padding: 8px 18px; }
-header button.primary.stale { box-shadow: 0 0 0 2px #ffb300; }
+button.primary.stale { background: #e8590c; border-color: #c94a08; }   /* settings changed: re-run */
+button.primary.stale:hover { background: #d9480f; }
 /* radius: Auto toggle + slider */
 .radius-h { font-size: 12px; color: var(--muted); }
 .radius-h .meta { font-size: 11px; margin-left: 6px; }
@@ -275,6 +278,10 @@ header button.primary.stale { box-shadow: 0 0 0 2px #ffb300; }
 .radius-slide { flex: 1; position: relative; padding-bottom: 14px; }
 .radius-slide input[type=range] { width: 100%; margin: 6px 0 0; }
 .radius.auto .radius-slide { opacity: .45; }
+/* Auto: no slider handle, so nothing looks picked; the scale stays (press Auto again to pick a size) */
+.radius.auto input[type=range] { visibility: hidden; }
+.radius.auto .radius-slide { border-top: 2px dashed var(--line); margin-top: 12px; }
+#btn-use-defaults { white-space: nowrap; }
 .ticks { position: absolute; left: 8px; right: 8px; bottom: 0; height: 12px; }
 .ticks span { position: absolute; transform: translateX(-50%); font-size: 10.5px; color: var(--muted); }
 .ticks span::before { content: ""; position: absolute; left: 50%; top: -5px; height: 4px; border-left: 1px solid var(--line); }
@@ -395,3 +402,22 @@ label.lk-radio { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 
 label.lk-radio > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 label.lk-radio > select { margin-top: 0; min-width: 0; }
 #lk-radios { max-height: 40vh; overflow-y: auto; margin-bottom: 6px; }
+.site .badge.shared { color: #2456a6; border-color: #9db8e6; background: #eef4ff; }
+#em-call, #ue-call { text-transform: uppercase; }
+.site .site-edit { flex: none; align-self: center; opacity: .75; }
+.site:hover .site-edit { opacity: 1; }
+#ed-nad83 { white-space: pre-line; margin: 0; }
+/* "?" help beside headings, and its tooltip */
+button.help { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; margin-left: 6px;
+  border-radius: 50%; border: 1px solid var(--line); background: #fff; color: var(--muted); font: 600 10.5px/1 system-ui, sans-serif;
+  text-transform: none; letter-spacing: 0; vertical-align: 1px; cursor: help; }
+button.help:hover, button.help:focus-visible { border-color: var(--accent, #1f6feb); color: var(--accent, #1f6feb); }
+#help-tip { position: fixed; z-index: 3000; background: #1c2330; color: #e8ecf2; font-size: 12.5px; line-height: 1.45; padding: 9px 11px;
+  border-radius: 7px; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+#help-tip b { color: #fff; }
+.radius.auto .ticks { visibility: hidden; }
+.ticks span { white-space: nowrap; }
+.ticks span:last-child { transform: translateX(-100%); }
+.ticks span:last-child::before { left: auto; right: 0; }
+.hint-src { display: none !important; }
+#panel h4 { font-size: 12px; margin: 18px 0 6px; }

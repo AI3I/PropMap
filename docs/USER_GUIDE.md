@@ -2,18 +2,30 @@
 
 PropMap has a map on the right and five tabs on the left: **Sites** (your locations and
 radios), **Study** (the study site and what to calculate), **Results**, **Links**
-(point-to-point checks) and **Settings** (standing settings you rarely change). Units switch between ft / mi and m / km in the header; imperial is the default.
+(point-to-point checks) and **Settings** (standing settings you rarely change). Units are picked in Settings → **Units**: distance and height (imperial, the default, or
+metric), power (W or dBm), antenna gain (dBi or dBd), coordinates (decimal or degrees/minutes/
+seconds) and datum (WGS84, as GPS, or NAD83, as the FCC). Forms take values in those units, or a
+value typed with its unit ("47 dBm", "0 dBd", "40 50 52.8 N") is converted. Text shows the chosen
+unit first and the other in parentheses ("98 ft (30 m)", "50 W (47 dBm)"). Loss is always dB.
+Hints sit behind the **?** beside each heading: hover or tap it.
 The **▤ Layers** button in the header opens the list of map layers: base map, place names,
 coverage outlines, other locations and grid squares.
 
 ## Signing in and your account
 
 PropMap opens with a sign-in page. Your locations, settings and saved studies are your own;
-other users don't see them (station templates are shared). The account menu at the top right
-(your name) has **Saved studies**, **Change password** and **Sign out**; admins also get
-**Manage users**: add a user (name, password, admin or not), edit one (rename, reset the
-password, make admin, disable), or delete one along with their data. PropMap won't let the last
-admin be removed or demoted.
+other users don't see them (station templates are shared). A location can be **shared**: tick
+*Shared* in its editor and every PropMap user sees it in their list (marked *by* your name) and can
+edit it (it shows your callsign, or your user name if you haven't set one); only you or an administrator can unshare or delete it. Your own shared locations are marked
+*shared*.
+
+**Forgot your password?** If your administrator has set up email, the sign-in page has a link that
+emails you a reset link (good once, for an hour). Set your address under the account menu →
+**Profile**; an administrator can also set it in **Manage users**. The account menu at the top right
+(your name) has **Saved studies**, **Profile** (your name, callsign and email address), **Change password** and **Sign out**; administrators also get
+**Manage users**: add a user (name, password, administrator or not), edit one (rename, reset the
+password, make administrator, disable), or delete one along with their data. PropMap won't let the last
+administrator be removed or demoted.
 
 **Saving a study**: after a run, **☆ Save study** in Results stores it under a name, map and
 results included. Saved studies are listed at the top of the Study tab: **Open** brings one
@@ -21,6 +33,21 @@ back exactly as it was without re-running, and you can rename or delete them.
 
 **Moving a pin**: pins stay put when clicked or dragged by accident. To move one, open its
 popup and choose **✥ Move pin**, then drag it; or type new coordinates in **✎ Edit location**.
+
+## Defaults (Settings tab)
+
+**Map defaults** set how the map opens: base map (Plain (light gray, nothing to compete with the coverage), Streets, Topographic or Satellite), place names
+above the coverage, other locations (pins not in the study) and grid squares. **Study defaults** set where
+the Study tab's Radius and Resolution sliders start (out of the box: Auto radius, 200 ft cells).
+**Station defaults by band** set what each station type (handheld, handheld indoors,
+mobile, base) starts with for a study on that band, and the **coverage criteria defaults** set the
+TSB-88 voice quality, reliability target and location spread.
+Picking one applies it now; **Save as defaults** keeps it for every visit.
+
+On the Study tab, **Station types** and **Coverage criteria** hold this study's values.
+Changing the study's band (2 m to 1.25 m, say) brings that band's defaults along; edits there
+change only this study; **↺ Band defaults** puts them back. Moving a slider on the
+Study tab, or a layer in the **Layers** menu, changes only the current study or view.
 
 ## Finding a place
 
@@ -32,6 +59,21 @@ service through the PropMap server (cached, at most one request a second, as its
 policy asks). Set `PROPMAP_GEOCODER` to use another Nominatim-compatible server.
 
 ## 1. Locations
+
+**＋ Location** opens a blank location to fill in from coordinates you already have: decimal
+latitude and longitude, or a grid square. Paste a pair such as `40.8480, -79.8842` or
+`40°50'52.8"N 79°53'03"W` into Latitude and both boxes fill in. The editor and pin popups also show
+the position in degrees/minutes/seconds, as GPS (WGS84) and, in North America, NAD83(2011), the
+datum the FCC and frequency coordinators use (about 2 m apart; converted with NGS parameters).
+Each location also has a **Plus Code** (Open Location Code, e.g. `87G2R4X8+68`): an open standard
+from Google, worked out in PropMap with no service involved. Search takes full codes, short codes
+near the map view (`R4X8+68`), or a short code with a place (`R4X8+68 Butler, PA`); pasting a full code
+into Latitude fills both boxes.
+
+A new account starts with example locations in two groups, *Examples: mountaintops* (height from
+the terrain) and *Examples: skyscrapers* (the antenna at the roof, hundreds of feet up), so there is
+something to run a study on right away. They're ordinary locations: edit or delete them; they
+aren't added again.
 
 A location is a place on the map: a tower, a hilltop, a home station. It holds only the place:
 name, group, color, coordinates (or grid square), notes and its **usual antenna height**
@@ -116,9 +158,9 @@ Then:
   to that plus 10%; the slider then shows the radius it used. Drag the slider (5 mi steps, ticks
   at 25 / 50 / 75 / 100 / 150 mi) to set a fixed radius instead; if coverage then reaches the
   edge, the Results tab offers to re-run with Auto.
-- **Resolution**: **Auto** (the default) picks the cell size from the radius; the slider fixes it
+- **Resolution**: **200 ft** is the default; **Auto** picks the cell size from the radius; the slider fixes it
   at 100 ft, 200 ft, 500 ft, 1000 ft or ¼ mi. Finer is slower, and very fine cells over a large
-  radius are coarsened to stay within the server's cell limit (300,000 on a Raspberry Pi).
+  radius are coarsened to stay within the server's cell limit.
 - **Environment**: trees and buildings (*bare earth* to *dense urban*) and local radio noise
   (*receiver noise only* to *city*). The note underneath shows what they cost at your
   frequency and heights.
@@ -128,15 +170,15 @@ Frequencies are shown to four decimals (146.5200 MHz).
 The **Settings** tab holds what stays the same from study to study:
 
 - **Users (station types)**: power, gain (net of feedline loss) and antenna height for each
-  kind of station that will use the system. A handheld's gain left blank uses TSB-88's handheld
-  antenna figures for the band (head level, body loss included: about −8 dBi on 2 m, −4 dBi on
+  kind of station that will use the system. A handheld's gain starts at TSB-88's handheld
+  antenna figure for the band (blank also means that figure) (head level, body loss included: about −8 dBi on 2 m, −4 dBi on
   70 cm). **Fixed** marks an outdoor antenna above the trees and roofs (Base by default): it doesn't
   see mobile fading, so voice needs only the static level (an approximation outside TSB-88). **Handheld indoors** is a handheld inside a
   building: it adds a building entry loss of about 14 dB (ITU-R P.2109, typical older
   building) to the trees-and-buildings loss outside.
 - **Modes**: for voice, the technology (wide or narrow FM, DMR, P25, NXDN) and your radio's
   sensitivity (12 dB SINAD or 5% BER; −119 dBm = 0.25 µV by default). **Needs** shows the
-  resulting TSB-88 faded threshold. Data modes take a receive level directly. Also which way it
+  resulting TSB-88 faded threshold. Data modes take a receive level directly, an estimate (TSB-88 has none for data). Also which way it
   must work: *both ways*,
   *you → site* (the site must hear you) or *site → you*.
 - **Coverage criteria (TIA TSB-88)**: the voice quality at the edge (DAQ 3.0, 3.4 or 4.0),
@@ -163,7 +205,7 @@ APRS 1200, packet 1200 and packet 9600 for packet; the data-rate tiers for data 
 coverage outlines on the map can show any station type × mode, each in its own color. Every
 line has its own switch: the **Coverage outlines** table has a Reliable and a Usable checkbox for
 each station type × mode (the column headings switch a whole column), and the same lines are
-listed in the **Layers** menu in the header. The first station type is on to start.
+listed in the **Layers** menu in the header. They start off; a line you switch on stays on for later studies.
 
 **Bands** in Results picks the color steps: S-meter units (IARU: S1 … S9 6 dB apart, then S9+10 … S9+40) or 3, 6 or 10 dB. Click any band in the map legend (for example *−110 … −104*) to hide it on the map; click it
 again to bring it back. Changing the view, floor, ceiling or band size shows every band again.
@@ -171,15 +213,14 @@ again to bring it back. Changing the view, floor, ceiling or band size shows eve
 Place names are drawn above the coverage colors so towns stay readable; turn *Place names above
 coverage* off in the **Layers** menu if you don't want them.
 
-**Resolution and the cell limit**: each study has at most a fixed number of cells (300,000 on a
-Raspberry Pi; `PROPMAP_MAX_CELLS`). The finest cell size is therefore about the study's width
-divided by 550: roughly 1,800 ft at a 95 mi radius, 200 ft only out to about 10 mi, 100 ft out to
-about 5 mi. The Resolution control says when your radius will coarsen the cells, and the radius
+**Resolution and the cell limit**: each study has at most a fixed number of cells (4 million by
+default; `PROPMAP_MAX_CELLS`). The finest cell size is therefore about the study's width divided by
+2,000: 200 ft out to about 38 mi, 100 ft out to about 19 mi, roughly 500 ft at a 95 mi radius. The Resolution control says when your radius will coarsen the cells, and the radius
 that allows the size you picked.
 
-While a study is on the map, pins for your other locations are hidden so the study's own sites
-stand out. Tick **Show other locations** in Results (or *Other locations* in the **Layers** menu) to
-bring them back; PropMap remembers the choice for later studies.
+Pins for locations that aren't in the study can be turned off with **Show other locations** in
+Results or *Other locations* in the **Layers** menu; Settings → Map defaults sets whether they show
+when PropMap opens.
 
 - **Summary**: one line per station type, for example *Mobile: FM voice reliable to 28 mi,
   usable to 42 mi*.
@@ -256,4 +297,3 @@ bring them back; PropMap remembers the choice for later studies.
   than the repeater reaches it. The grid notes say when this is the case.
 - Antenna height matters more than power. Try the Compare view with two heights.
 - At UHF and microwave, set trees and buildings realistically; bare earth is optimistic.
-- On a Raspberry Pi, studies take about half a minute; the cell limit keeps them there.

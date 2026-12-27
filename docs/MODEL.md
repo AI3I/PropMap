@@ -164,7 +164,7 @@ TSB-88 and an approximation: it takes SINAD to rise about dB for dB with signal 
 which roughly holds for FM and less well for digital. The location spread still applies.
 
 **Data modes** (APRS, packet, MCS rates) have no TSB-88 criterion (§A.2); their thresholds are
-typical receive levels: APRS and 1200 baud packet −110, 9600 baud −104; AREDN-class radios on
+estimates, typical receive levels: APRS and 1200 baud packet −110, 9600 baud −104; AREDN-class radios on
 10 MHz channels MCS0 −92, MCS2 −88, MCS4 −82, MCS7 −74 dBm. The same tile-reliability statistics
 apply.
 

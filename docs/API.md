@@ -81,8 +81,8 @@ rounded up to 5 mi (or 5 km with `"units": "metric"`). The response then carries
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET / PUT | `/api/sites` | list locations / create or update one (`id` to update). Locations are places: `name`, `group`, `color`, `lat`, `lon`, `notes`, `height_m` (usual antenna height); radio fields are dropped |
-| DELETE | `/api/sites/{id}` | delete a location |
+| GET / PUT | `/api/sites` | list locations / create or update one (`id` to update). Locations are places: `name`, `group`, `color`, `lat`, `lon`, `notes`, `height_m` (usual antenna height); radio fields are dropped. Lists your own plus everyone's shared ones, with `shared`, `mine`, `owner_name`; send `shared: true` to share |
+| DELETE | `/api/sites/{id}` | delete a location (a shared one: its owner or an administrator) |
 | GET | `/api/coord-levels?f=146.94` | band default coordination levels and indoor building loss at a frequency |
 | GET / PUT | `/api/radios` | list radio profiles / create or update one |
 | DELETE | `/api/radios/{id}` | delete a radio profile |
@@ -92,8 +92,12 @@ rounded up to 5 mi (or 5 km with `"units": "metric"`). The response then carries
 | POST | `/api/logout` | ends the session |
 | GET | `/api/me` | the signed-in user |
 | PUT | `/api/me/password` | `{current, new}` |
-| GET / POST | `/api/users` | admins: list users / add one `{username, password, admin}` |
-| PUT / DELETE | `/api/users/{id}` | admins: change `{username, password, admin, disabled}` / delete a user and their data |
+| PUT | `/api/me/profile` | `{name, callsign, email}`: your own; blank clears one, left out keeps it |
+| POST | `/api/reset/request` | `{login}` (name or email): emails a reset link if it matches; same answer either way; 503 when email isn't set up |
+| POST | `/api/reset/check` | `{token}` → `{username}` if the link is still good |
+| POST | `/api/reset/confirm` | `{token, password}`: sets the password, signs in |
+| GET / POST | `/api/users` | administrators: list users / add one `{username, password, admin}` |
+| PUT / DELETE | `/api/users/{id}` | administrators: change `{username, password, name, callsign, email, admin, disabled}` / delete a user and their data |
 | GET / POST | `/api/saved` | your saved studies / save one `{study_id, name}` |
 | PUT / DELETE | `/api/saved/{id}` | rename `{name}` / delete |
 | POST | `/api/saved/{id}/open` | load a saved study; answers like `POST /api/coverage` |

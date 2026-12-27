@@ -3,6 +3,7 @@ import asyncio
 import math
 import json
 import os
+import re
 import threading
 import time
 import urllib.parse
@@ -14,11 +15,11 @@ from typing import Any, Optional
 from contextvars import ContextVar
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analysis, auth, coverage, engine, environment, lmr, store, terrain
+from . import analysis, auth, coverage, engine, environment, lmr, mail, store, terrain
 from . import __version__
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -41,7 +42,7 @@ _compute = asyncio.Semaphore(1)   # one study at a time: each already uses every
 # Every page and API call needs a signed-in user except the sign-in page itself and its assets.
 # The user is kept in a context variable so plain (threaded) endpoints can see who is asking.
 _user: ContextVar[Optional[dict]] = ContextVar("user", default=None)
-OPEN_PATHS = {"/api/login", "/api/version"}
+OPEN_PATHS = {"/api/login", "/api/version", "/api/reset/request", "/api/reset/check", "/api/reset/confirm"}
 OWNED_KINDS = ("site", "settings", "saved")
 
 
@@ -60,7 +61,7 @@ def setup_accounts():
     path = os.environ.get("PROPMAP_IMPORT_HTPASSWD") or os.path.join(os.path.dirname(store.DB_PATH), "import.htpasswd")
     names = auth.import_htpasswd(path)
     if names:
-        print(f"PropMap: imported {', '.join(names)} from {path} as admin(s)", flush=True)
+        print(f"PropMap: imported {', '.join(names)} from {path} as administrator(s)", flush=True)
     admins = auth.active_admins()
     if admins:
         first = sorted(admins, key=lambda u: u["created"])[0]
@@ -69,7 +70,7 @@ def setup_accounts():
         if old and not store.get_item("settings", first["id"], first["id"]):
             store.put_item("settings", {**old, "id": first["id"]}, first["id"])
     elif not auth.user_count():
-        print("PropMap: no users yet. Add an admin with:  propmap-user add NAME --admin", flush=True)
+        print("PropMap: no users yet. Add an administrator with:  propmap-user add NAME --admin", flush=True)
 
 
 @app.middleware("http")
@@ -88,7 +89,7 @@ async def require_login(request: Request, call_next):
 def _admin():
     u = me()
     if not u or not u["admin"]:
-        raise HTTPException(403, "only an admin can do that")
+        raise HTTPException(403, "only an administrator can do that")
     return u
 
 
@@ -121,6 +122,65 @@ def api_me():
     return me()
 
 
+class ProfileReq(BaseModel):
+    name: Optional[str] = None
+    callsign: Optional[str] = None
+    email: Optional[str] = None
+
+
+@app.put("/api/me/profile")
+def api_my_profile(req: ProfileReq):
+    """Your own name, callsign and email address (blank clears one; left out keeps it)."""
+    try:
+        return auth.update_user(uid(), email=req.email, name=req.name, callsign=req.callsign)
+    except ValueError as e:
+        _bad(e)
+
+
+# Password reset by email. The answer never says whether a name or address exists.
+class ResetReq(BaseModel):
+    login: str
+
+
+@app.post("/api/reset/request")
+async def api_reset_request(req: ResetReq):
+    if not mail.enabled():
+        raise HTTPException(503, "password reset by email isn't set up here: ask your PropMap administrator")
+    got = await asyncio.to_thread(auth.reset_request, req.login)
+    if got:
+        try:
+            await asyncio.to_thread(mail.send_reset, *got)
+        except Exception as e:   # say so in the log; the visitor gets the same answer either way
+            print(f"PropMap: couldn't send the reset email for {got[0]['username']}: {e}", flush=True)
+    return {"ok": True}
+
+
+class ResetToken(BaseModel):
+    token: str
+    password: Optional[str] = None
+
+
+@app.post("/api/reset/check")
+def api_reset_check(req: ResetToken):
+    u = auth.reset_user(req.token)
+    if not u:
+        raise HTTPException(400, "this reset link has expired or was already used: ask for a new one")
+    return {"username": u["username"]}
+
+
+@app.post("/api/reset/confirm")
+async def api_reset_confirm(req: ResetToken, request: Request, response: Response):
+    try:
+        u = await asyncio.to_thread(auth.reset_password, req.token, req.password)
+    except ValueError as e:
+        _bad(e)
+    token = await asyncio.to_thread(auth.sign_in, u["username"], req.password)
+    secure = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(auth.SESSION_COOKIE, token, max_age=auth.SESSION_DAYS * 86400, httponly=True,
+                        samesite="lax", secure=secure, path="/")
+    return {"ok": True}
+
+
 class PasswordReq(BaseModel):
     current: str
     new: str
@@ -147,6 +207,9 @@ class UserReq(BaseModel):
     password: Optional[str] = None
     admin: Optional[bool] = None
     disabled: Optional[bool] = None
+    email: Optional[str] = None
+    name: Optional[str] = None
+    callsign: Optional[str] = None
 
 
 @app.get("/api/users")
@@ -159,7 +222,7 @@ def api_users():
 def api_user_add(req: UserReq):
     _admin()
     try:
-        return auth.add_user(req.username, req.password, bool(req.admin))
+        return auth.add_user(req.username, req.password, bool(req.admin), email=req.email, name=req.name, callsign=req.callsign)
     except ValueError as e:
         _bad(e)
 
@@ -170,11 +233,11 @@ def api_user_update(user_id: str, req: UserReq):
     target = auth.get_user(user_id) or _bad("no such user")
     losing_admin = (req.admin is False or req.disabled is True) and target["admin"] and not target["disabled"]
     if losing_admin and len(auth.active_admins()) <= 1:
-        _bad("that would leave no admin: make someone else an admin first")
+        _bad("that would leave no administrator: make someone else an administrator first")
     if user_id == a["id"] and req.disabled:
         _bad("you can't disable your own account")
     try:
-        return auth.update_user(user_id, req.username, req.password, req.admin, req.disabled)
+        return auth.update_user(user_id, req.username, req.password, req.admin, req.disabled, req.email, req.name, req.callsign)
     except ValueError as e:
         _bad(e)
 
@@ -186,9 +249,10 @@ def api_user_delete(user_id: str):
     if user_id == a["id"]:
         _bad("you can't delete your own account")
     if target["admin"] and not target["disabled"] and len(auth.active_admins()) <= 1:
-        _bad("that would leave no admin")
+        _bad("that would leave no administrator")
     for s in store.list_items("saved", user_id):
         coverage.delete_saved(s["id"])
+    store.give_shared(user_id, a["id"])   # shared locations stay, now owned by the admin who removed the user
     store.delete_owned(user_id)
     auth.delete_user(user_id)
     return {"ok": True}
@@ -442,9 +506,56 @@ async def api_profile(req: ProfileReq):
 
 # ---- saved sites / settings
 
+# Locations are private to their owner unless shared: a shared location is seen and edited by every
+# user; only its owner (or an admin) can unshare or delete it.
+SITE_META = ("shared", "owner", "owner_name", "mine")
+
+
+def _site_out(doc, owner, shared, names=None):
+    names = names if names is not None else {}
+    mine = owner == uid()
+    return {**doc, "shared": shared, "mine": mine,
+            "owner_name": "" if mine else names.get(owner) or auth.display_name(auth.get_user(owner))}
+
+
+# A new account starts with a few famous high places to try things on: mountaintops (height from the
+# terrain) and skyscrapers (height from the structure: the antenna goes at the roof). Added once, the
+# first time a user with no locations of their own opens PropMap; delete them like any location.
+EXAMPLE_SITES = [
+    ("Examples: mountaintops", "#e6194b", [
+        ("Mount Everest", 27.9881, 86.9250, 10, "Highest point on Earth, 8,849 m / 29,032 ft (Nepal / China)"),
+        ("Denali", 63.0692, -151.0063, 10, "Highest point in North America, 6,190 m / 20,310 ft (Alaska)"),
+        ("Mount Whitney", 36.5785, -118.2923, 10, "Highest point in the contiguous US, 4,421 m / 14,505 ft (California)"),
+        ("Pikes Peak", 38.8402, -105.0444, 10, "4,302 m / 14,115 ft (Colorado); broadcast and repeater site"),
+        ("Mount Mitchell", 35.7650, -82.2652, 10, "Highest point east of the Mississippi, 2,037 m / 6,684 ft (North Carolina)"),
+        ("Mount Washington", 44.2706, -71.3033, 10, "Highest point in the Northeast, 1,917 m / 6,288 ft (New Hampshire)"),
+    ]),
+    ("Examples: skyscrapers", "#4363d8", [
+        ("Burj Khalifa", 25.1972, 55.2744, 585, "Tallest building, 828 m to the spire; antenna at the 585 m roof (Dubai)"),
+        ("Empire State Building", 40.7484, -73.9857, 381, "Roof 381 m / 1,250 ft; broadcast mast to 443 m (New York)"),
+        ("Willis Tower", 41.8789, -87.6359, 442, "Roof 442 m / 1,450 ft; antennas to 527 m (Chicago)"),
+        ("CN Tower", 43.6426, -79.3871, 447, "SkyPod 447 m / 1,465 ft; broadcast mast to 553 m (Toronto)"),
+    ]),
+]
+
+
+def _seed_examples(user_id):
+    key = f"seeded-{user_id}"
+    if store.get_item("meta", key, user_id):
+        return
+    if not store.list_items("site", user_id):
+        for group, color, rows in EXAMPLE_SITES:
+            for name, lat, lon, h, notes in rows:
+                store.put_row("site", {"name": name, "group": group, "color": color, "lat": lat, "lon": lon,
+                                       "height_m": h, "notes": notes}, user_id, False)
+    store.put_item("meta", {"id": key}, user_id)
+
+
 @app.get("/api/sites")
 def sites_list():
-    return store.list_items("site", uid())
+    _seed_examples(uid())
+    names = {u["id"]: auth.display_name(u) for u in auth.list_users()}
+    return [_site_out(d, o, sh, names) for d, o, sh in store.list_visible("site", uid())]
 
 
 @app.put("/api/sites")
@@ -452,12 +563,27 @@ def sites_put(doc: dict[str, Any]):
     for k in ("name", "lat", "lon"):
         if k not in doc:
             _bad(f"missing {k}")
-    return store.put_item("site", {k: v for k, v in doc.items() if k not in LEGACY_SITE_FIELDS}, uid())
+    want_shared = doc.get("shared")
+    doc = {k: v for k, v in doc.items() if k not in LEGACY_SITE_FIELDS and k not in SITE_META}
+    row = doc.get("id") and store.get_row("site", doc["id"])
+    if row and row[1] != uid():
+        if not row[2]:                       # someone else's private id: never touch it, save a new one
+            doc.pop("id"); row = None
+        else:                                # a shared location: anyone may edit it; owner and sharing stay
+            can_share = me()["admin"]
+            shared = bool(want_shared) if can_share and want_shared is not None else True
+            return _site_out(store.put_row("site", doc, row[1], shared), row[1], shared)
+    shared = bool(want_shared) if want_shared is not None else bool(row and row[2])
+    return _site_out(store.put_row("site", doc, uid(), shared), uid(), shared)
 
 
 @app.delete("/api/sites/{item_id}")
 def sites_delete(item_id: str):
-    store.delete_item("site", item_id, uid())
+    row = store.get_row("site", item_id)
+    if row and (row[1] == uid() or (row[2] and me()["admin"])):
+        store.delete_item("site", item_id)
+    elif row and row[2]:
+        raise HTTPException(403, "only its owner or an administrator can delete a shared location")
     return {"ok": True}
 
 
@@ -614,7 +740,7 @@ def api_coord_levels(f: float):
 @app.get("/api/version")
 def api_version():
     return {"version": __version__, "max_cells": coverage.MAX_CELLS, "auto_cells": coverage.AUTO_CELLS,
-            "sec_per_mcell": coverage.SEC_PER_MCELL}
+            "sec_per_mcell": coverage.SEC_PER_MCELL, "reset_by_email": mail.enabled()}
 
 
 # Place search (address, city, ZIP...) through OpenStreetMap's Nominatim. Its usage policy asks
@@ -726,9 +852,25 @@ async def saved_open(item_id: str):
 
 @app.get("/")
 def index(request: Request):
-    if auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) is None:
+    if "reset" in request.query_params or auth.session_user(request.cookies.get(auth.SESSION_COOKIE)) is None:
         return FileResponse(os.path.join(STATIC, "login.html"), headers={"Cache-Control": "no-store"})
-    return FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-store"})
+    return HTMLResponse(_index_html(), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/report")
+def report_page():
+    return HTMLResponse(_index_html("report.html"), headers={"Cache-Control": "no-store"})
+
+
+def _index_html(page="index.html"):
+    """index.html with ?v=<modified time> on its script and stylesheet, so a deploy is picked up at
+    once instead of a browser keeping a cached app.js / app.css from before."""
+    with open(os.path.join(STATIC, page), encoding="utf-8") as f:
+        html = f.read()
+    def stamp(m):
+        path = os.path.join(STATIC, m.group(1))
+        return f'"/static/{m.group(1)}?v={int(os.path.getmtime(path))}"' if os.path.isfile(path) else m.group(0)
+    return re.sub(r'"/static/([\w.-]+\.(?:js|css))"', stamp, html)
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")

@@ -15,7 +15,6 @@
     <div id="search-res" hidden></div>
   </form>
   <div class="tools">
-    <div class="seg" id="units" title="Units"><button data-u="imperial">ft / mi</button><button data-u="metric">m / km</button></div>
     <button id="btn-add" title="Click the map to pin a location — or double-click the map any time">＋ Pin</button>
     <button id="btn-profile" title="Click two points (or sites) for a path profile">⟋ Path profile</button>
     <button id="btn-spot" title="Draw an area; PropMap ranks the hilltops in it by coverage">⌖ Best spot</button>
@@ -25,6 +24,7 @@
       <button id="btn-user" aria-haspopup="menu" aria-expanded="false" title="Your account">◔ <span id="user-name"></span> ▾</button>
       <div id="user-pop" role="menu" hidden>
         <button type="button" data-a="saved" role="menuitem">Saved studies</button>
+        <button type="button" data-a="email" role="menuitem">Profile</button>
         <button type="button" data-a="password" role="menuitem">Change password</button>
         <button type="button" data-a="users" role="menuitem" id="menu-users" hidden>Manage users</button>
         <button type="button" data-a="logout" role="menuitem">Sign out</button>
@@ -44,16 +44,16 @@
     </nav>
 
     <section id="tab-sites" class="tab on">
-      <h3>My locations</h3>
+      <h3 class="row">My locations <span class="flex"></span><button id="btn-new-site" class="small secondary" title="Add a location by typing its coordinates or grid square">＋ Location</button></h3>
       <div id="site-list"></div>
-      <p class="hint">Click a location to make it the study site, then press <b>Run coverage</b>. Ctrl-click adds more sites to the same study (a linked system or network). Double-click the map to drop a pin; move a pin with ✥ Move pin in its popup; double-click a row or marker to edit.</p>
-      <h3 class="row">My radios <span class="flex"></span><button id="btn-add-radio" class="small">＋ Radio</button></h3>
+      <p class="hint">Click a location to make it the study site, then press <b>Run coverage</b>. Ctrl-click adds more sites to the same study (a linked system or network). Double-click the map to drop a pin; move a pin with ✥ Move pin in its popup; <b>✎ Edit</b> on a row (or double-click a marker) to edit it.</p>
+      <h3 class="row">My radios <span class="flex"></span><button id="btn-add-radio" class="small secondary">＋ Radio</button></h3>
       <div id="radio-list"></div>
       <h3>Import / export</h3>
       <div class="row gap wrap">
-        <button id="btn-export-csv" class="small">Locations CSV</button>
-        <button id="btn-export-json" class="small" title="Locations, radio profiles and study settings">Full backup JSON</button>
-        <label class="small button">Import CSV / JSON<input type="file" id="file-import" accept=".csv,.json,text/csv,application/json" hidden></label>
+        <button id="btn-export-csv" class="small secondary">Locations CSV</button>
+        <button id="btn-export-json" class="small secondary" title="Locations, radio profiles and study settings">Full backup JSON</button>
+        <label class="small button secondary">Import CSV / JSON<input type="file" id="file-import" accept=".csv,.json,text/csv,application/json" hidden></label>
       </div>
       <p class="hint">CSV columns: name, group, lat, lon (or grid), height_ft or height_m (usual antenna height), color, notes. Only name, lat and lon are required; rows matching an existing name are updated. Radio Mobile unit lists import directly.</p>
     </section>
@@ -67,8 +67,8 @@
           <div class="seg mini" id="tx-src"><button type="button" data-src="profile">Radio profile</button><button type="button" data-src="custom">Enter details</button></div></div>
         <label class="span2" id="tx-radio-l">Template or your radio<select id="tx-radio"></select></label>
         <div id="tx-custom" class="grid2 span2">
-          <label>TX power (W)<input id="tx-p" type="number" step="any" value="50"></label>
-          <label>Antenna gain (dBi)<input id="tx-g" type="number" step="any" value="6"></label>
+          <label>TX power (<span class="u-pw">W</span>)<input id="tx-p" type="text" inputmode="decimal" data-u="pw" title="In the power unit chosen in Settings, or type the unit: 47 dBm, 50 W, 500 mW" value="50"></label>
+          <label>Antenna gain (<span class="u-gain">dBi</span>)<input id="tx-g" type="text" inputmode="decimal" data-u="gain" title="In the gain unit chosen in Settings, or type the unit: 2.15 dBi, 0 dBd" value="6"></label>
           <label>Feedline loss (dB)<input id="tx-l" type="number" step="any" value="2"></label>
         </div>
         <label>Antenna height (<span class="u-len"></span> AGL)<input id="tx-h" data-u="len" type="number" step="any"></label>
@@ -90,7 +90,7 @@
         <div class="span2 radius">
           <div class="radius-h">Radius <b id="s-radius-val"></b></div>
           <div class="radius-row">
-            <button type="button" id="s-radius-auto" title="Find where coverage ends and size the study to it">Auto</button>
+            <button class="secondary" type="button" id="s-radius-auto" title="On: size the study to where coverage ends. Press again to pick a radius.">Auto</button>
             <div class="radius-slide"><input type="range" id="s-radius-range"><div class="ticks" id="s-radius-ticks"></div></div>
           </div>
           <input id="s-radius" data-u="dist" type="number" step="any" hidden>
@@ -98,12 +98,13 @@
         <div class="span2 radius" id="res-field">
           <div class="radius-h">Resolution <b id="s-res-val"></b> <span class="meta">finer is slower</span></div>
           <div class="radius-row">
-            <button type="button" id="s-res-auto" title="Pick the cell size from the radius">Auto</button>
+            <button class="secondary" type="button" id="s-res-auto" title="On: pick the cell size from the radius. Press again to pick a size.">Auto</button>
             <div class="radius-slide"><input type="range" id="s-res-range" min="0" max="4" step="1"><div class="ticks" id="s-res-ticks"></div></div>
           </div>
-          <input id="s-res" type="hidden" value="">
+          <input id="s-res" type="hidden" value="60.96">
           <div class="meta" id="s-res-note"></div>
         </div>
+        <div class="span2 row gap"><button type="button" class="small secondary" id="btn-use-defaults" title="Set Radius and Resolution back to Settings → Study defaults">↺ Use defaults</button><span class="meta" id="defaults-now"></span></div>
         <label>Polarization<select id="m-pol"><option value="1">Vertical</option><option value="0">Horizontal</option></select></label>
       </div>
       <p class="hint" id="band-tip"></p>
@@ -124,24 +125,14 @@
           </select></label>
       </div>
       <p class="hint" id="env-hint"></p>
-      <div class="row gap run-row"><button id="btn-run2" class="primary">▶ Run coverage</button><span class="meta" id="stale-note"></span></div>
-      <p class="hint">Station types, modes, coordination contours, the signal-map receiver and model constants are on the <a href="#" data-goto="settings">Settings</a> tab.</p>
-    </section>
-
-    <section id="tab-settings" class="tab">
-      <p class="hint">Standing settings, used by every study. They rarely need changing; <b>Save as defaults</b> keeps them (and the Study tab's choices) for next time.</p>
 <div data-for="repeater simplex aprs data">
-      <h3>Users: station types</h3>
+      <h3>Station types <span class="meta" id="users-band"></span></h3>
       <table class="stations">
-        <thead><tr><th></th><th>Power (W)</th><th>Gain (dBi)</th><th>Height (<span class="u-len"></span>)</th><th title="Fixed outdoor antenna above the clutter: no mobile fading, so voice uses the static threshold instead of TSB-88's faded one">Fixed</th></tr></thead>
+        <thead><tr><th></th><th>Power (<span class="u-pw">W</span>)</th><th>Gain (<span class="u-gain">dBi</span>)</th><th>Height (<span class="u-len"></span>)</th><th title="Fixed outdoor antenna above the clutter: no mobile fading, so voice uses the static threshold instead of TSB-88's faded one">Fixed</th></tr></thead>
         <tbody id="stations-body">
         </tbody>
       </table>
-      <p class="hint">Gain is net of feedline loss. <b>Fixed</b>: an outdoor antenna above the trees and roofs doesn't see mobile fading, so voice needs only the static level for the voice quality (sensitivity + 5 dB for DAQ 3.0, + 8 for 3.4, + 13 for 4.0, from TSB-88's SINAD equivalents). That case is outside TSB-88, which assumes mobiles and handhelds; it's an approximation, rougher for digital.</p>
-      <h3>Modes</h3>
-      <div id="modes-body" class="mode-cards"></div>
-      <p class="hint" id="data-hint" data-for="data">Data rates are typical receive sensitivities for AREDN-class radios on a 10 MHz channel; check your radio's datasheet. Client antennas are assumed aimed at the node. For backbone links between nodes, use the Links tab and the path profile (Fresnel clearance).</p>
-      <p class="hint">Voice follows TIA TSB-88: "Needs" = radio sensitivity − static C/N + faded C/N for the voice quality below (Table A-1), the median signal a mobile or handheld in a fading channel needs. Data modes use typical receive levels (TSB-88 has no figure for them).</p>
+      <p class="hint">For this study, starting from the band's defaults in Settings. Gain is net of feedline loss. <b>Fixed</b>: an outdoor antenna above the trees and roofs doesn't see mobile fading, so voice needs only the static level for the voice quality (sensitivity + 5 dB for DAQ 3.0, + 8 for 3.4, + 13 for 4.0, from TSB-88's SINAD equivalents). That case is outside TSB-88, which assumes mobiles and handhelds; it's an approximation, rougher for digital.</p>
       <h3>Coverage criteria (TIA TSB-88)</h3>
       <div class="grid2">
         <label title="Delivered Audio Quality at the edge of coverage (TSB-88 Table 3)">Voice quality<select id="q-daq">
@@ -157,7 +148,58 @@
           <option value="6.5">6.5 dB: urban (Okumura)</option>
           <option value="5.6">5.6 dB: detailed terrain and clutter data</option></select></label>
       </div>
-      <p class="hint">Each map cell gets a <b>tile reliability</b>: the chance a location there reaches the voice quality, from the predicted median, the threshold and the location spread. <b>Reliable</b> range: the average over a distance band stays at or above the target. <b>Usable</b>: at least half. Keep the propagation model's time / location / situation at 50%: TSB-88 applies the spread on top of the median.</p>
+      <p class="hint">For this study, starting from the band's defaults in Settings. Each map cell gets a <b>tile reliability</b>: the chance a location there reaches the voice quality, from the predicted median, the threshold and the location spread. Results then gives two ranges per station type: <b>reliable</b>, where the average over a distance band meets the <i>Reliable means</i> target above, and <b>usable</b>, where at least half of places do. TSB-88 applies the location spread on top of the median, so leave Settings → Propagation model's Time and Location at 50%.</p>
+      <div class="row gap"><button type="button" class="small secondary" id="btn-band-defaults" title="Station types and criteria back to Settings' defaults for this band">↺ Band defaults</button></div>
+</div>
+      <div class="row gap run-row"><button id="btn-run2" class="primary">▶ Run coverage</button><span class="meta" id="stale-note"></span></div>
+      <p class="hint">Station defaults by band, modes, coordination contours, the signal-map receiver and model constants are on the <a href="#" data-goto="settings">Settings</a> tab.</p>
+    </section>
+
+    <section id="tab-settings" class="tab">
+      <p class="hint">Standing settings, used by every study. They rarely need changing; <b>Save as defaults</b> keeps them (and the Study tab's choices) for next time.</p>
+      <h3>Units</h3>
+      <p class="hint">What forms take and what PropMap shows first; the other unit follows in parentheses or under the box. A box also takes a value typed with its unit (47 dBm, 0 dBd). Loss is always dB.</p>
+      <div class="grid2">
+        <label class="span2">Distance and height<select id="un-len"><option value="imperial">Imperial: feet, miles</option><option value="metric">Metric: meters, kilometers</option></select></label>
+        <label>Power<select id="un-pw"><option value="W">Watts (W)</option><option value="dBm">dBm</option></select></label>
+        <label>Antenna gain<select id="un-gain"><option value="dBi">dBi (isotropic)</option><option value="dBd">dBd (dipole)</option></select></label>
+        <label>Coordinates<select id="un-coord"><option value="dec">Decimal degrees</option><option value="dms">Degrees, minutes, seconds</option></select></label>
+        <label title="WGS84 is GPS. NAD83(2011) is what the FCC and frequency coordinators use; about 1–2 m apart in North America (WGS84 is used outside it).">Datum<select id="un-datum"><option value="WGS84">WGS84 (GPS)</option><option value="NAD83">NAD83 (FCC)</option></select></label>
+      </div>
+      <h3>Map defaults</h3>
+      <div class="grid2">
+        <label class="span2">Base map<select id="def-base"><option>Plain</option><option>Streets</option><option selected>Topographic</option><option>Satellite</option></select></label>
+        <label class="check span2"><input type="checkbox" id="def-places" checked> Place names above coverage</label>
+        <label class="check span2"><input type="checkbox" id="def-other" checked> Other locations (pins for locations not in the study)</label>
+        <label class="check span2"><input type="checkbox" id="def-grid"> Grid squares (Maidenhead)</label>
+        <p class="hint span2">How the map opens. The <b>Layers</b> menu still changes them for the moment; these apply now and, after <b>Save as defaults</b>, every time.</p>
+      </div>
+      <h3>Study defaults</h3>
+      <div class="grid2">
+        <label>Radius<select id="def-radius"></select></label>
+        <label>Resolution<select id="def-res"></select></label>
+        <p class="hint span2">Where the Study tab's sliders start. Moving a slider there changes only the next study; picking here applies now and, after <b>Save as defaults</b>, every time.</p>
+      </div>
+<div data-for="repeater simplex aprs data">
+      <h3>Station defaults by band</h3>
+      <div class="grid2"><label class="span2">Band<select id="bd-band"></select></label></div>
+      <table class="stations bd">
+        <thead><tr><th></th><th>Power (<span class="u-pw">W</span>)</th><th>Gain (<span class="u-gain">dBi</span>)</th><th>Height (<span class="u-len"></span>)</th><th title="Fixed outdoor antenna above the clutter">Fixed</th></tr></thead>
+        <tbody id="bd-body"></tbody>
+      </table>
+      <div class="row gap"><button type="button" class="secondary small" id="bd-reset">↺ Built-in values for this band</button></div>
+      <p class="hint">What each station type starts with on the Study tab when a study is on this band. Changing the band of a study brings that band's values along. Edits here apply now to a study on this band and, after <b>Save as defaults</b>, every time.</p>
+      <h3>Coverage criteria defaults (TIA TSB-88)</h3>
+      <div class="grid2">
+        <label>Voice quality<select id="cd-daq"><option value="3">DAQ 3.0</option><option value="3.4">DAQ 3.4</option><option value="4">DAQ 4.0</option></select></label>
+        <label>Reliable means<select id="cd-target"><option value="0.9">90% of places</option><option value="0.95">95% of places</option><option value="0.97">97% of places</option></select></label>
+        <label class="span2">Location spread<select id="cd-sigma"><option value="8">8 dB: general</option><option value="6.5">6.5 dB: urban</option><option value="5.6">5.6 dB: detailed terrain and clutter data</option></select></label>
+        <p class="hint span2">Where the Study tab's criteria start.</p>
+      </div>
+      <h3>Modes</h3>
+      <div id="modes-body" class="mode-cards"></div>
+      <p class="hint" id="data-hint" data-for="data">Data rates are typical receive sensitivities for AREDN-class radios on a 10 MHz channel; check your radio's datasheet. Client antennas are assumed aimed at the node. For backbone links between nodes, use the Links tab and the path profile (Fresnel clearance).</p>
+      <p class="hint">Voice follows TIA TSB-88: "Needs" = radio sensitivity − static C/N + faded C/N for the voice quality below (Table A-1), the median signal a mobile or handheld in a fading channel needs. Data modes use estimated thresholds, typical receive levels for each mode, since TSB-88 has no figure for them.</p>
 </div>
       <h3>Repeater coordination contours</h3>
       <div class="grid2">
@@ -170,7 +212,7 @@
       <h3>Signal map receiver</h3>
       <div class="grid2">
         <label>Antenna height (<span class="u-len"></span> AGL)<input id="r-height" data-u="len" type="number" step="any"></label>
-        <label>Antenna gain (dBi)<input id="r-gain" type="number" step="any" value="0"></label>
+        <label>Antenna gain (<span class="u-gain">dBi</span>)<input id="r-gain" type="text" inputmode="decimal" data-u="gain" title="In the gain unit chosen in Settings, or type the unit: 2.15 dBi, 0 dBd" value="0"></label>
         <label>Feedline loss (dB)<input id="r-loss" type="number" step="any" value="0"></label>
         <label>Threshold (dBm)<input id="r-thr" type="number" step="any" value="-110"></label>
       </div>
@@ -196,11 +238,11 @@
             <option value="1">Accidental</option><option value="2">Mobile</option>
             <option value="3">Broadcast</option><option value="0">Single message</option>
           </select></label>
-        <label>Time %<input id="m-time" type="number" step="any" value="50"></label>
-        <label>Location %<input id="m-loc" type="number" step="any" value="50"></label>
-        <label>Situation %<input id="m-sit" type="number" step="any" value="50"></label>
+        <label>Time (%)<input id="m-time" type="number" step="any" value="50"></label>
+        <label>Location (%)<input id="m-loc" type="number" step="any" value="50"></label>
+        <label>Situation (%)<input id="m-sit" type="number" step="any" value="50"></label>
       </div>
-      <div class="row gap"><button id="btn-save-settings" class="small">Save as defaults</button></div>
+      <div class="row gap"><button id="btn-save-settings" class="small secondary">Save as defaults</button></div>
     </section>
 
     <section id="tab-links" class="tab">
@@ -232,14 +274,14 @@
         <label>Bands<select id="d-step"><option value="s">S-meter (IARU)</option><option value="3">3 dB</option><option value="6" selected>6 dB</option><option value="10">10 dB</option></select></label>
       </div>
       <div id="verdict"></div>
-      <label class="check"><input type="checkbox" id="other-pins"> Show other locations (pins not in this study)</label>
+      <label class="check"><input type="checkbox" id="other-pins" checked> Show other locations (pins not in this study)</label>
       <div id="ring-caption"></div>
       <div id="edge-note"></div>
       <div id="matrix"></div>
       <div id="by-dist"></div>
       <div id="coord-sum"></div>
       <div id="cell-detail"></div>
-      <p class="hint" id="mode-hint"></p>
+      <p class="hint" id="mode-hint" data-help="#d-mode"></p>
       <div id="legend"></div>
       <div id="summary"></div>
       <h3>Compare</h3>
@@ -247,9 +289,9 @@
         <select id="cmp-with"><option value="">— nothing —</option></select></label>
       <p class="hint" id="cmp-hint">Run another study (e.g. a different antenna height or band), then pick the earlier one here to see coverage gained and lost.</p>
       <div class="row gap wrap">
-        <button id="btn-save-study" class="small" disabled>☆ Save study</button>
-        <button id="btn-kmz" class="small" disabled>Download KMZ</button>
-        <button id="btn-report" class="small" disabled>Printable report</button>
+        <button id="btn-save-study" class="small secondary" disabled>☆ Save study</button>
+        <button id="btn-kmz" class="small secondary" disabled>Download KMZ</button>
+        <button id="btn-report" class="small secondary" disabled>Printable report</button>
       </div>
     </section>
   </aside>
@@ -266,7 +308,7 @@
     <h3>Save this study</h3>
     <p class="hint">Saved studies keep their map and results, so they open again without re-running. Find them under Study → Saved studies, or in your account menu.</p>
     <label>Name<input id="save-name" maxlength="80" required></label>
-    <div class="row gap end"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save</button></div>
+    <div class="row gap end"><button class="secondary" type="button" data-close>Cancel</button><button class="primary" type="submit">Save</button></div>
   </form>
 </div>
 
@@ -278,27 +320,42 @@
     <label>New password <span class="meta">(at least 8 characters)</span><input id="pw-new" type="password" autocomplete="new-password" minlength="8" required></label>
     <label>New password again<input id="pw-new2" type="password" autocomplete="new-password" minlength="8" required></label>
     <p class="hint err-text" id="pw-err"></p>
-    <div class="row gap end"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Change password</button></div>
+    <div class="row gap end"><button class="secondary" type="button" data-close>Cancel</button><button class="primary" type="submit">Change password</button></div>
+  </form>
+</div>
+
+<div id="email-dialog" class="modal" hidden>
+  <form method="dialog">
+    <h3>Your profile</h3>
+    <label>Name<input id="em-name" autocomplete="name" maxlength="80"></label>
+    <label>Callsign<input id="em-call" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="e.g. AI3I"></label>
+    <label>Email <span class="meta">(only for password-reset links)</span><input id="em-addr" type="email" autocomplete="email" placeholder="you@example.org"></label>
+    <p class="hint">Other users see your callsign (or user name) on locations you share.</p>
+    <p class="hint err-text" id="em-err"></p>
+    <div class="row gap end"><button class="secondary" type="button" data-close>Cancel</button><button class="primary" type="submit">Save</button></div>
   </form>
 </div>
 
 <div id="users-dialog" class="modal" hidden>
   <form method="dialog" class="wide">
-    <h3 class="row">Users <span class="flex"></span><button type="button" class="small" id="users-add">＋ User</button></h3>
-    <table class="users-table"><thead><tr><th>User</th><th>Role</th><th>Last sign-in</th><th></th></tr></thead><tbody id="users-body"></tbody></table>
+    <h3 class="row">Users <span class="flex"></span><button type="button" class="small secondary" id="users-add">＋ User</button></h3>
+    <table class="users-table"><thead><tr><th>User</th><th>Name</th><th>Email</th><th>Role</th><th>Last sign-in</th><th></th></tr></thead><tbody id="users-body"></tbody></table>
     <div id="user-edit" hidden>
       <h3 id="ue-title">New user</h3>
       <div class="grid2">
         <label>User name<input id="ue-name" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
         <label><span id="ue-pw-label">Password</span><input id="ue-pw" type="password" autocomplete="new-password"></label>
-        <label class="check span2"><input type="checkbox" id="ue-admin"> Admin (can manage users)</label>
+        <label>Name<input id="ue-fullname" autocomplete="off" maxlength="80"></label>
+        <label>Callsign<input id="ue-call" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12"></label>
+        <label class="span2">Email <span class="meta">(for password reset; optional)</span><input id="ue-email" type="email" autocomplete="off"></label>
+        <label class="check span2"><input type="checkbox" id="ue-admin"> Administrator (can manage users)</label>
         <label class="check span2"><input type="checkbox" id="ue-disabled"> Disabled (can't sign in)</label>
       </div>
       <p class="hint err-text" id="ue-err"></p>
-      <div class="row gap end"><button type="button" id="ue-cancel">Cancel</button><button type="button" class="primary" id="ue-save">Save user</button></div>
+      <div class="row gap end"><button class="secondary" type="button" id="ue-cancel">Cancel</button><button type="button" class="primary" id="ue-save">Save user</button></div>
     </div>
-    <p class="hint">Each user has their own locations, settings and saved studies. Station templates are shared.</p>
-    <div class="row gap end"><button type="button" data-close>Close</button></div>
+    <p class="hint">Each user has their own locations, settings and saved studies; locations marked shared are seen and edited by everyone. Station templates are shared.</p>
+    <div class="row gap end"><button class="secondary" type="button" data-close>Close</button></div>
   </form>
 </div>
 
@@ -313,13 +370,16 @@
           <label class="custom-color" title="Pick any color">Custom…<input name="color" type="color" value="#e6194b"></label></div>
         <div id="ed-group-swatches" class="swatches groups" hidden></div>
         <div id="ed-swatches" class="swatches"></div>
-        <button type="button" id="ed-group-all" hidden></button>
+        <button class="secondary" type="button" id="ed-group-all" hidden></button>
       </div>
-      <label>Latitude<input name="lat" type="number" step="any" required></label>
-      <label>Longitude<input name="lon" type="number" step="any" required></label>
+      <label>Latitude<input name="lat" data-u="lat" type="text" inputmode="decimal" required placeholder="e.g. 40.8480" title="In the units chosen in Settings (decimal or degrees/minutes/seconds). Paste a pair, such as 40.8480, -79.8842 or 40°50′52.8″N 79°53′03″W, or a Plus Code, and both boxes fill in."></label>
+      <label>Longitude<input name="lon" data-u="lon" type="text" inputmode="decimal" required placeholder="e.g. -79.8842" title="In the units chosen in Settings; west is negative, or add W"></label>
       <label>Grid square<input id="ed-grid" placeholder="e.g. FN00ex" maxlength="8" autocomplete="off" title="Maidenhead locator. Type one to move the pin to the center of that square."></label>
       <label>Ground elevation<output id="ed-ground">—</output></label>
+      <p class="hint span2" id="ed-nad83" title="Degrees, minutes, seconds. WGS84 is GPS (the latitude and longitude above); NAD83(2011) is what the FCC and frequency coordinators use, about 1–2 m away in North America."></p>
       <label class="span2">Notes<input name="notes"></label>
+      <label class="check span2"><input type="checkbox" id="ed-shared"> Shared: every PropMap user can see and edit this location</label>
+      <p class="hint span2" id="ed-owner" hidden></p>
     </div>
     <h3>Antenna mount</h3>
     <div class="grid2">
@@ -330,7 +390,7 @@
     <div class="row gap end">
       <button type="button" id="ed-delete" class="danger">Delete</button>
       <span class="flex"></span>
-      <button type="button" id="ed-cancel">Cancel</button>
+      <button class="secondary" type="button" id="ed-cancel">Cancel</button>
       <button type="submit" class="primary">Save</button>
     </div>
   </form>
@@ -346,9 +406,9 @@
       <label>Type<select name="kind"><option value="station">Station (simplex / user radio)</option><option value="repeater">Repeater (duplex)</option></select></label>
       <label>Band<select id="rd-band"></select></label>
       <label id="rd-freq-l">Frequency (MHz)<input name="freq_mhz" data-mhz type="number" step="any" required></label>
-      <label>TX power (W)<input name="power_w" type="number" step="any" required></label>
+      <label>TX power (<span class="u-pw">W</span>)<input name="power_w" type="text" inputmode="decimal" data-u="pw" title="In the power unit chosen in Settings, or type the unit: 47 dBm, 50 W, 500 mW" required></label>
       <label class="span2">Antenna<select name="antenna"></select></label>
-      <label>Antenna gain (dBi)<input name="gain_dbi" type="number" step="any" value="0"></label>
+      <label>Antenna gain (<span class="u-gain">dBi</span>)<input name="gain_dbi" type="text" inputmode="decimal" data-u="gain" title="In the gain unit chosen in Settings, or type the unit: 2.15 dBi, 0 dBd" value="0"></label>
       <label>Feedline loss (dB)<input name="loss_db" type="number" step="any" value="0"></label>
       <label class="rd-dir">Beamwidth (°)<input name="bw" type="number" step="any" placeholder="omni"></label>
       <label class="rd-dir">Front/back (dB)<input name="fb" type="number" step="any" placeholder="25"></label>
@@ -366,7 +426,7 @@
     <div class="row gap end">
       <button type="button" id="rd-delete" class="danger">Delete</button>
       <span class="flex"></span>
-      <button type="button" id="rd-cancel">Cancel</button>
+      <button class="secondary" type="button" id="rd-cancel">Cancel</button>
       <button type="submit" class="primary" id="rd-save">Save</button>
     </div>
   </form>
@@ -377,9 +437,9 @@
     <strong id="pf-title">Path profile</strong>
     <label>A height (<span class="u-len"></span>)<input id="pf-ha" data-u="len" type="number" step="any"></label>
     <label>B height (<span class="u-len"></span>)<input id="pf-hb" data-u="len" type="number" step="any"></label>
-    <button id="pf-swap" class="small">Swap</button>
+    <button id="pf-swap" class="secondary small">Swap</button>
     <span class="flex"></span>
-    <button id="pf-close" class="small" title="Remove this path from the map">Clear path ✕</button>
+    <button id="pf-close" class="secondary small" title="Remove this path from the map">Clear path ✕</button>
   </div>
   <div class="drawer-body">
     <svg id="pf-chart" preserveAspectRatio="none"></svg>
@@ -392,7 +452,7 @@
     <strong id="lk-title">Links</strong>
     <span class="meta" id="lk-sub"></span>
     <span class="flex"></span>
-    <button id="lk-close" class="small">Close ✕</button>
+    <button id="lk-close" class="secondary small">Close ✕</button>
   </div>
   <div class="drawer-body"><div id="lk-table"></div></div>
 </div>
@@ -404,8 +464,8 @@
     <div class="grid2">
       <label class="span2">Station to place<select id="sp-radio"></select></label>
       <div id="sp-custom" class="grid2 span2">
-        <label>TX power (W)<input id="sp-power" type="number" step="any" value="50"></label>
-        <label>Antenna gain (dBi)<input id="sp-gain" type="number" step="any" value="6"></label>
+        <label>TX power (<span class="u-pw">W</span>)<input id="sp-power" type="text" inputmode="decimal" data-u="pw" title="In the power unit chosen in Settings, or type the unit: 47 dBm, 50 W, 500 mW" value="50"></label>
+        <label>Antenna gain (<span class="u-gain">dBi</span>)<input id="sp-gain" type="text" inputmode="decimal" data-u="gain" title="In the gain unit chosen in Settings, or type the unit: 2.15 dBi, 0 dBd" value="6"></label>
       </div>
       <label>Antenna height (<span class="u-len"></span>)<input id="sp-height" data-u="len" type="number" step="any"></label>
       <label>Radius (<span class="u-dist"></span>)<input id="sp-radius" data-u="dist" type="number" step="any"></label>
@@ -415,8 +475,8 @@
     <div id="sp-results"></div>
     <div class="row gap end">
       <span class="flex"></span>
-      <button type="button" id="sp-clear" title="Remove the search area and numbered markers from the map">Clear</button>
-      <button type="button" id="sp-cancel" title="Hide this box; the area and markers stay on the map">Close</button>
+      <button class="secondary" type="button" id="sp-clear" title="Remove the search area and numbered markers from the map">Clear</button>
+      <button class="secondary" type="button" id="sp-cancel" title="Hide this box; the area and markers stay on the map">Close</button>
       <button type="submit" class="primary" id="sp-go">Search</button>
     </div>
   </form>

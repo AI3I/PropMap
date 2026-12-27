@@ -43,18 +43,15 @@ hold at full rate?*
 
 ## Requirements and sizing
 
-Linux on x86-64 or 64-bit ARM. Studies use every CPU core; time and memory grow with the number
-of **cells** in a study (the radius divided into squares of the chosen resolution), and time also
-with the number of sites in it. Measured for a one-site repeater study with four station types:
+A Linux server or VM (x86-64 or 64-bit ARM) with several cores. Studies use every core; time and
+memory grow with the number of **cells** in a study (the radius divided into squares of the chosen
+resolution), and time also with the number of sites in it. Measured on a 16 vCPU VM (Xeon
+E5-2630 v2, 2013) for a one-site repeater study with four station types: about 26 s per million
+cells, so about 10 s at automatic resolution (300,000 cells) and about 1¾ min for the default
+200 ft cells out to 35 mi (4 million cells).
 
-| | Raspberry Pi 4 (4 cores) | 16 vCPU VM (Xeon E5-2630 v2, 2013) |
-|---|---|---|
-| Speed | about 190 s per million cells | about 26 s per million cells |
-| 300,000 cells (automatic resolution) | about 55 s | about 10 s |
-| 4 million cells (e.g. 200 ft out to 35 mi) | about 13 min (the installer caps a Pi at 300,000) | about 1¾ min |
-
-- **CPU**: anything 64-bit works; more cores means shorter studies, close to linearly. A study
-  with several sites takes about that many times longer.
+- **CPU**: more cores means shorter studies, close to linearly; 8 or more is a good start. A
+  study with several sites takes about that many times longer.
 - **Memory**: about 350 MB plus 125 MB per million cells while a study runs (300,000 cells ≈
   400 MB, 4 million ≈ 850 MB, 10 million ≈ 1.6 GB). Each study kept in memory for viewing takes
   about 70 MB per million cells; the last 12 are kept (`PROPMAP_MEM_STUDIES`).
@@ -64,12 +61,9 @@ with the number of sites in it. Measured for a one-site repeater study with four
 - **Network**: terrain is downloaded from AWS Terrain Tiles the first time an area is studied
   (a few hundred MB for a region), then served from the cache. Base maps load in the browser.
 
-Suggested sizes:
-
-| Use | Hardware | `PROPMAP_MAX_CELLS` |
-|---|---|---|
-| Personal, occasional | Raspberry Pi 4 / 5 (4 GB) or any small VM | 300,000 (the installer's choice on 4 cores or fewer) |
-| Club or shared, detailed studies | 8–16 cores, 8–16 GB RAM, 50 GB disk | 4,000,000 (about 2 min at most on 16 cores) |
+Suggested: 8–16 cores, 8–16 GB RAM, 50 GB disk, with the default `PROPMAP_MAX_CELLS` of
+4,000,000 (about 2 minutes at most on 16 cores). With fewer cores, studies take proportionally
+longer; lower the limit if that's too slow.
 
 The cell limit sets the finest resolution for a given radius (about the study's width ÷ √limit),
 and the Study tab says before each run what the limit allows and how long it should take.
@@ -77,9 +71,9 @@ and the Study tab says before each run what the limit allows and how long it sho
 ## Install
 
 PropMap is a small web service: a C++ engine (NTIA's ITM with OpenMP), a Python API and a
-browser interface. It runs on Linux on x86-64 or ARM, including a Raspberry Pi 4.
+browser interface. It runs on Linux on x86-64 or 64-bit ARM.
 
-**As a service** (Debian, Ubuntu, Raspberry Pi OS, Fedora, RHEL / Rocky / Alma, openSUSE,
+**As a service** (Debian, Ubuntu, Fedora, RHEL / Rocky / Alma, openSUSE,
 Arch, Alpine):
 
     git clone --recurse-submodules https://github.com/AI3I/PropMap.git
@@ -87,7 +81,7 @@ Arch, Alpine):
     sudo ./deploy/install.sh
 
 That installs what it needs, builds and checks the engine, and starts PropMap on
-`127.0.0.1:8095`. To publish it on a domain with HTTPS in one go, then add the first admin
+`127.0.0.1:8095`. To publish it on a domain with HTTPS in one go, then add the first administrator
 (PropMap has its own sign-in and accounts):
 
     sudo ./deploy/install.sh --domain propmap.example.org --email you@example.org
@@ -100,13 +94,13 @@ That installs what it needs, builds and checks the engine, and starts PropMap on
 **For development:** `./run.sh` (needs `g++`, `make`, Python 3.10+).
 
 See **[docs/INSTALL.md](docs/INSTALL.md)** for every option, reverse proxies, firewalls,
-SELinux, the Raspberry Pi, upgrades, backups and uninstalling.
+SELinux, upgrades, backups and uninstalling.
 
 ## Documentation
 
 | | |
 |---|---|
-| [Installation](docs/INSTALL.md) | installer options, distributions, nginx / HTTPS / login, Docker, Pi, upgrade, backup |
+| [Installation](docs/INSTALL.md) | installer options, distributions, nginx / HTTPS / login, Docker, upgrade, backup |
 | [User guide](docs/USER_GUIDE.md) | locations, radios, study types, reading the results, repeaters, links, import / export |
 | [How the model works](docs/MODEL.md) | Longley-Rice, terrain data, clutter, noise, ratings, coordination, limitations |
 | [API](docs/API.md) | the HTTP API behind the interface (interactive docs at `/api/docs`) |

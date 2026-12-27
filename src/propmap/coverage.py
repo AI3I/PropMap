@@ -303,7 +303,7 @@ class Study:
         so single-cell speckle doesn't turn into hundreds of tiny loops."""
         rel = np.nan_to_num(self.tile_rel(c, m), nan=0.0)
         # coarsened to about 500 x 500 cells, then a 3 x 3 average: outlines follow terrain-scale
-        # coverage rather than every hilltop pixel, and stay quick on a Raspberry Pi
+        # coverage rather than every hilltop pixel, and stay quick
         k = max(1, math.ceil(math.sqrt(rel.size / 250_000)))   # trace on about 500 x 500 cells
         h, w = (rel.shape[0] // k) * k, (rel.shape[1] // k) * k
         g = rel[:h, :w].reshape(h // k, k, w // k, k).mean(axis=(1, 3))
@@ -598,8 +598,8 @@ DEFAULT_MODES = [
 ]
 
 
-# Cap on cells per study. Lower it on slow hardware (e.g. PROPMAP_MAX_CELLS=300000 on a Raspberry Pi 4).
-MAX_CELLS = int(os.environ.get("PROPMAP_MAX_CELLS", "1500000"))
+# Cap on cells per study (4 million: 200 ft cells out to about 38 mi). Lower it on slower machines.
+MAX_CELLS = int(os.environ.get("PROPMAP_MAX_CELLS", "4000000"))
 # Automatic resolution aims for about this many cells (a quick study); only a resolution you pick
 # goes finer, up to MAX_CELLS.
 AUTO_CELLS = min(MAX_CELLS, int(os.environ.get("PROPMAP_AUTO_CELLS", "300000")))

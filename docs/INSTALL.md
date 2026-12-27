@@ -9,7 +9,6 @@ every core.
 - [Docker / Podman](#docker--podman)
 - [Development](#development)
 - [SELinux](#selinux)
-- [Raspberry Pi](#raspberry-pi)
 - [Settings](#settings)
 - [Upgrading, backing up, uninstalling](#upgrading)
 - [Troubleshooting](#troubleshooting)
@@ -36,7 +35,7 @@ Saved locations, radios, settings and the terrain cache live in `/var/lib/propma
 
 | Family | Versions | Package manager | Init |
 |---|---|---|---|
-| Debian, Raspberry Pi OS | 12, 13 | apt | systemd |
+| Debian | 12, 13 | apt | systemd |
 | Ubuntu | 22.04, 24.04 | apt | systemd |
 | Fedora | current | dnf | systemd |
 | RHEL, Rocky Linux, AlmaLinux | 9 | dnf (certbot from EPEL) | systemd |
@@ -52,7 +51,7 @@ Other distributions work if you install the tools yourself and pass `--no-deps`.
 |---|---|
 | `--host ADDR` | listen address (default `127.0.0.1`). Use `0.0.0.0` only if nothing sits in front of PropMap. |
 | `--port N` | listen port (default `8095`) |
-| `--max-cells N` | cells per study; see [Settings](#settings). Machines with 4 cores or fewer get 300000. |
+| `--max-cells N` | cells per study (default 4000000); see [Settings](#settings) |
 | `--domain NAME` | set up nginx for `NAME` |
 | `--email ADDR` | with `--domain`: get a Let's Encrypt certificate (you agree to the Let's Encrypt terms) |
 | `--auth USER` | with `--domain`: an extra nginx login in front of PropMap's own sign-in (rarely needed) |
@@ -104,17 +103,42 @@ PropMap has its own sign-in page and accounts. Each user has their own locations
 saved studies; station templates are shared. Admins add, edit, disable and remove users from the
 account menu (top right) → **Manage users**.
 
-Create the first admin on the server (it asks for the password):
+Create the first administrator on the server (it asks for the password):
 
     sudo propmap-user add NAME --admin
 
-`propmap-user` also lists users, resets a password (`propmap-user password NAME`), and turns
-admin or disabled on and off, for when nobody can sign in. Passwords are stored as scrypt hashes;
-sessions last 30 days. Data saved before accounts existed belongs to the first admin.
+`propmap-user` also lists users, resets a password (`propmap-user password NAME`), sets an email
+address, name or callsign (`propmap-user email NAME ADDRESS`, `propmap-user name NAME "Full
+Name"`, `propmap-user callsign NAME CALL`), and turns administrator or disabled on and off, for when
+nobody can sign in.
+
+Locations are private to the user who made them unless they tick **Shared**: then every user
+sees and can edit them, and only the owner or an administrator can unshare or delete them. When a user is
+deleted, their shared locations pass to the administrator who deleted them; the rest of their data goes.
+
+### Password reset by email
+
+PropMap sends reset links through a mail server you choose (it has none of its own). In
+`/etc/propmap.env` (only root can read it; the installer adds these lines commented out):
+
+    PROPMAP_PUBLIC_URL=https://propmap.example.org   # set by --domain; links point here
+    PROPMAP_SMTP_HOST=smtp.example.org
+    PROPMAP_SMTP_PORT=587                            # 465 with TLS=ssl
+    PROPMAP_SMTP_TLS=starttls                        # starttls, ssl or none
+    PROPMAP_SMTP_USER=propmap@example.org
+    PROPMAP_SMTP_PASSWORD=...
+    PROPMAP_SMTP_FROM="PropMap <propmap@example.org>"
+
+Restart PropMap. The sign-in page then shows **Forgot your password?**: a user enters their name
+or email address and gets a link that works once, for an hour. The page answers the same whether or
+not the account exists, and sends at most one link per account every 3 minutes. A failed send is
+logged (`journalctl -u propmap`). Users without an email address can't reset this way; an administrator
+can still set their password. Passwords are stored as scrypt hashes;
+sessions last 30 days. Data saved before accounts existed belongs to the first administrator.
 
 Moving from an nginx login (`--auth`, from before accounts existed): copy the htpasswd file to
 `/var/lib/propmap/import.htpasswd` (owned by the service user) before upgrading. On first start
-its users become admins and keep their passwords (apr1 and SHA-512 crypt hashes are read, and
+its users become administrators and keep their passwords (apr1 and SHA-512 crypt hashes are read, and
 re-hashed with scrypt at first sign-in). Then remove the old `/etc/nginx/propmap.htpasswd` and
 run the installer again, so nginx stops asking for a second login.
 
@@ -143,16 +167,6 @@ commands.
 checkout. After changing `core/rfcore.cpp`, run `make -C core`. The reference test is
 `.venv/bin/python tests/test_itm_reference.py`.
 
-## Raspberry Pi
-
-A Raspberry Pi 4 or 5 with a 64-bit OS (Raspberry Pi OS / Debian arm64) runs PropMap well.
-The installer limits studies to about 550 × 550 cells there (`PROPMAP_MAX_CELLS=300000`); a
-repeater study then takes about a minute on a Pi 4 (see
-[sizing](../README.md#requirements-and-sizing)). For detailed studies over wide areas, use a
-machine with more cores. Use a heatsink or fan: studies
-keep all four cores busy. 32-bit Raspberry Pi OS is not recommended (no prebuilt wheels
-for the Python libraries).
-
 ## Settings
 
 `/etc/propmap.env` (or container environment variables):
@@ -163,7 +177,7 @@ for the Python libraries).
 | `PROPMAP_PORT` | `8095` | listen port |
 | `PROPMAP_DB` | `/var/lib/propmap/propmap.db` | SQLite database (locations, radios, settings) |
 | `PROPMAP_TERRAIN_CACHE` | `/var/lib/propmap/terrarium` | terrain tile cache |
-| `PROPMAP_MAX_CELLS` | `1500000` | most cells in one study (sets the finest resolution per radius); see [sizing](../README.md#requirements-and-sizing) |
+| `PROPMAP_MAX_CELLS` | `4000000` | most cells in one study (sets the finest resolution per radius); see [sizing](../README.md#requirements-and-sizing) |
 | `PROPMAP_AUTO_CELLS` | `300000` | cells an automatic-resolution study aims for |
 | `PROPMAP_SEC_PER_MCELL` | `60` | starting guess of this server's speed (seconds per million cells per site) for the time estimate; PropMap then learns it from its own studies |
 | `PROPMAP_MEM_STUDIES` | `12` | studies kept in memory for viewing |
