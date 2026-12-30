@@ -20,6 +20,7 @@
     <button id="btn-spot" title="Draw an area; PropMap ranks the hilltops in it by coverage">⌖ Best spot</button>
     <button id="btn-layers" title="Base map, place names, coverage outlines, other locations, grid squares">▤ Layers</button>
     <button id="btn-run" class="primary">▶ Run coverage</button>
+    <button id="btn-clear" title="Clear the map: coverage, outlines, path profile, best spot and search pins (your locations, study sites and settings stay)">✕ Clear</button>
     <div class="user-menu">
       <button id="btn-user" aria-haspopup="menu" aria-expanded="false" title="Your account">◔ <span id="user-name"></span> ▾</button>
       <div id="user-pop" role="menu" hidden>
@@ -27,6 +28,7 @@
         <button type="button" data-a="email" role="menuitem">Profile</button>
         <button type="button" data-a="password" role="menuitem">Change password</button>
         <button type="button" data-a="users" role="menuitem" id="menu-users" hidden>Manage users</button>
+        <button type="button" data-a="act-stop" role="menuitem" id="menu-act-stop" hidden>Back to my account</button>
         <button type="button" data-a="logout" role="menuitem">Sign out</button>
       </div>
     </div>
@@ -37,6 +39,7 @@
   <aside id="panel">
     <nav class="tabs">
       <button data-tab="sites" class="on">Sites</button>
+      <button data-tab="radios" title="Your radio profiles and the station templates">Radios</button>
       <button data-tab="study">Study</button>
       <button data-tab="display">Results</button>
       <button data-tab="links">Links</button>
@@ -47,8 +50,11 @@
       <h3 class="row">My locations <span class="flex"></span><button id="btn-new-site" class="small secondary" title="Add a location by typing its coordinates or grid square">＋ Location</button></h3>
       <div id="site-list"></div>
       <p class="hint">Click a location to make it the study site, then press <b>Run coverage</b>. Ctrl-click adds more sites to the same study (a linked system or network). Double-click the map to drop a pin; move a pin with ✥ Move pin in its popup; <b>✎ Edit</b> on a row (or double-click a marker) to edit it.</p>
-      <h3 class="row">My radios <span class="flex"></span><button id="btn-add-radio" class="small secondary">＋ Radio</button></h3>
-      <div id="radio-list"></div>
+      <div id="shared-box" hidden>
+        <h3 class="row">Shared locations <span class="meta" id="shared-count"></span><span class="flex"></span><button type="button" id="btn-shared-toggle" class="small secondary" title="Show or hide shared locations, in this list and on the map">Hide</button></h3>
+        <p class="hint" id="shared-hint">Locations shared with everyone who can see them. Use them like your own; they're kept apart so they don't crowd your list.</p>
+        <div id="shared-list"></div>
+      </div>
       <h3>Import / export</h3>
       <div class="row gap wrap">
         <button id="btn-export-csv" class="small secondary">Locations CSV</button>
@@ -56,6 +62,11 @@
         <label class="small button secondary">Import CSV / JSON<input type="file" id="file-import" accept=".csv,.json,text/csv,application/json" hidden></label>
       </div>
       <p class="hint">CSV columns: name, group, lat, lon (or grid), height_ft or height_m (usual antenna height), color, notes. Only name, lat and lon are required; rows matching an existing name are updated. Radio Mobile unit lists import directly.</p>
+    </section>
+
+    <section id="tab-radios" class="tab">
+      <h3 class="row">My radios <span class="flex"></span><button id="btn-add-radio" class="small secondary">＋ Radio</button></h3>
+      <div id="radio-list"></div>
     </section>
 
     <section id="tab-study" class="tab">
@@ -99,9 +110,9 @@
           <div class="radius-h">Resolution <b id="s-res-val"></b> <span class="meta">finer is slower</span></div>
           <div class="radius-row">
             <button class="secondary" type="button" id="s-res-auto" title="On: pick the cell size from the radius. Press again to pick a size.">Auto</button>
-            <div class="radius-slide"><input type="range" id="s-res-range" min="0" max="4" step="1"><div class="ticks" id="s-res-ticks"></div></div>
+            <div class="radius-slide"><input type="range" id="s-res-range" min="0" max="7" step="1"><div class="ticks" id="s-res-ticks"></div></div>
           </div>
-          <input id="s-res" type="hidden" value="60.96">
+          <input id="s-res" type="hidden" value="91.44">
           <div class="meta" id="s-res-note"></div>
         </div>
         <div class="span2 row gap"><button type="button" class="small secondary" id="btn-use-defaults" title="Set Radius and Resolution back to Settings → Study defaults">↺ Use defaults</button><span class="meta" id="defaults-now"></span></div>
@@ -337,7 +348,7 @@
 </div>
 
 <div id="users-dialog" class="modal" hidden>
-  <form method="dialog" class="wide">
+  <form method="dialog" class="wide users">
     <h3 class="row">Users <span class="flex"></span><button type="button" class="small secondary" id="users-add">＋ User</button></h3>
     <table class="users-table"><thead><tr><th>User</th><th>Name</th><th>Email</th><th>Role</th><th>Last sign-in</th><th></th></tr></thead><tbody id="users-body"></tbody></table>
     <div id="user-edit" hidden>
@@ -348,7 +359,11 @@
         <label>Name<input id="ue-fullname" autocomplete="off" maxlength="80"></label>
         <label>Callsign<input id="ue-call" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12"></label>
         <label class="span2">Email <span class="meta">(for password reset; optional)</span><input id="ue-email" type="email" autocomplete="off"></label>
-        <label class="check span2"><input type="checkbox" id="ue-admin"> Administrator (can manage users)</label>
+        <label class="span2">Role<select id="ue-role">
+          <option value="user">User: their own locations and studies</option>
+          <option value="power">Power User: also sees shared locations</option>
+          <option value="manager">Site Manager: also shares, edits and deletes shared locations</option>
+          <option value="admin">Administrator: all that, and manages users</option></select></label>
         <label class="check span2"><input type="checkbox" id="ue-disabled"> Disabled (can't sign in)</label>
       </div>
       <p class="hint err-text" id="ue-err"></p>
@@ -378,7 +393,7 @@
       <label>Ground elevation<output id="ed-ground">—</output></label>
       <p class="hint span2" id="ed-nad83" title="Degrees, minutes, seconds. WGS84 is GPS (the latitude and longitude above); NAD83(2011) is what the FCC and frequency coordinators use, about 1–2 m away in North America."></p>
       <label class="span2">Notes<input name="notes"></label>
-      <label class="check span2"><input type="checkbox" id="ed-shared"> Shared: every PropMap user can see and edit this location</label>
+      <label class="check span2"><input type="checkbox" id="ed-shared"> Shared: Power Users, Site Managers and administrators see it; Site Managers and administrators change it</label>
       <p class="hint span2" id="ed-owner" hidden></p>
     </div>
     <h3>Antenna mount</h3>
@@ -391,7 +406,7 @@
       <button type="button" id="ed-delete" class="danger">Delete</button>
       <span class="flex"></span>
       <button class="secondary" type="button" id="ed-cancel">Cancel</button>
-      <button type="submit" class="primary">Save</button>
+      <button type="submit" class="primary" id="ed-save">Save</button>
     </div>
   </form>
 </div>

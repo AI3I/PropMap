@@ -112,9 +112,9 @@ function status(msg, kind = "", ms = 0) {
 // run times in this browser, so the next one can say "of about 0:50" and fill a bar toward it.
 let busyTick, busyJob = null;
 const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
-function busy(msg, key, estimate = null) {
+function busy(msg, key, estimate = null, fallback = null) {   // fallback: used when this kind of job has no timing record yet
   const times = JSON.parse(localStorage.getItem("propmap.timing") || "{}")[key] || [];
-  const est = estimate ?? (times.length ? times.reduce((a, b) => a + b, 0) / times.length : null);
+  const est = estimate ?? (times.length ? times.reduce((a, b) => a + b, 0) / times.length : fallback);
   status(""); const el = $("#status");
   el.className = "busy"; el.style.display = "block";
   el.innerHTML = `<span class="busy-msg"></span> <span class="busy-t"></span><i class="busy-bar"><b></b></i>`;
@@ -561,24 +561,39 @@ function siteMeta(s) {
   return [`antennas at ${fmtLen(s.height_m)}`, maidenhead(s.lat, s.lon), s.notes].filter(Boolean).join(" · ");
 }
 
+// My locations are the user's own unshared ones; shared locations (anyone's, including your own
+// once shared) get their own section further down, so they don't crowd your own work.
+const isMine = (s) => !s.shared;
+let showShared = (() => { try { return localStorage.getItem("propmap.showShared") !== "0"; } catch { return true; } })();
+function siteRowsHTML(list) {
+  const groups = {};
+  const az = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+  [...list].sort((a, b) => az(a.name, b.name)).forEach((s) => (groups[s.group || "Ungrouped"] ||= []).push(s));
+  return Object.entries(groups).sort(([a], [b]) => (a === "Ungrouped") - (b === "Ungrouped") || az(a, b)).map(([g, rows]) => `
+    <div class="group-h">${esc(g)}</div>
+    ${rows.map((s) => `
+      <div class="site${isTx(s) ? " sel" : ""}" data-id="${esc(s.id)}">
+        <span class="dot" style="background:${esc(s.color || "#e6194b")}"></span>
+        <div class="grow"><div class="nm">${esc(s.name)}${isTx(s) ? ` <span class="badge tx">study site</span>` : ""}${s.shared ? ` <span class="badge shared" title="${s.mine ? "You shared this" : `Shared by ${esc(s.owner_name)}`}">${s.mine ? "yours" : `by ${esc(s.owner_name)}`}</span>` : ""}</div><div class="meta">${esc(siteMeta(s))}</div></div>
+        <button type="button" class="secondary small site-edit" title="${canEditSite(s) ? "Edit" : "View"} this location" aria-label="${canEditSite(s) ? "Edit" : "View"} ${esc(s.name)}">${canEditSite(s) ? "✎ Edit" : "View"}</button>
+      </div>`).join("")}`).join("");
+}
+document.getElementById("btn-shared-toggle").onclick = () => {
+  showShared = !showShared;
+  try { localStorage.setItem("propmap.showShared", showShared ? "1" : "0"); } catch { /* private mode */ }
+  renderSites();
+};
 function renderSites() {
-  const el = $("#site-list");
-  if (!sites.length) { el.innerHTML = `<div class="empty">No locations yet.<br>Double-click the map (or use <b>＋ Pin</b>), or import a CSV.</div>`; }
-  else {
-    const groups = {};
-    const az = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
-    [...sites].sort((a, b) => az(a.name, b.name)).forEach((s) => (groups[s.group || "Ungrouped"] ||= []).push(s));
-    el.innerHTML = Object.entries(groups).sort(([a], [b]) => (a === "Ungrouped") - (b === "Ungrouped") || az(a, b)).map(([g, list]) => `
-      <div class="group-h">${esc(g)}</div>
-      ${list.map((s) => `
-        <div class="site${isTx(s) ? " sel" : ""}" data-id="${esc(s.id)}">
-          <span class="dot" style="background:${esc(s.color || "#e6194b")}"></span>
-          <div class="grow"><div class="nm">${esc(s.name)}${isTx(s) ? ` <span class="badge tx">study site</span>` : ""}${s.shared ? ` <span class="badge shared" title="${s.mine ? "Shared with every user" : `Shared by ${esc(s.owner_name)}`}">${s.mine ? "shared" : `by ${esc(s.owner_name)}`}</span>` : ""}</div><div class="meta">${esc(siteMeta(s))}</div></div>
-          <button type="button" class="secondary small site-edit" title="Edit this location" aria-label="Edit ${esc(s.name)}">✎ Edit</button>
-        </div>`).join("")}`).join("");
-  }
-  $("#group-names").innerHTML = [...new Set(sites.map((s) => s.group).filter(Boolean))].map((g) => `<option value="${esc(g)}">`).join("");
-  el.querySelectorAll(".site").forEach((row) => {
+  const own = sites.filter(isMine), shared = sites.filter((s) => !isMine(s));
+  $("#site-list").innerHTML = own.length ? siteRowsHTML(own)
+    : `<div class="empty">No locations of your own yet.<br>Double-click the map (or use <b>＋ Pin</b>), or import a CSV.</div>`;
+  $("#shared-box").hidden = !shared.length;
+  $("#shared-count").textContent = shared.length ? `(${shared.length})` : "";
+  $("#shared-list").innerHTML = showShared ? siteRowsHTML(shared) : "";
+  $("#shared-list").hidden = $("#shared-hint").hidden = !showShared;
+  $("#btn-shared-toggle").textContent = showShared ? "Hide" : "Show";
+  $("#group-names").innerHTML = [...new Set(own.map((s) => s.group).filter(Boolean))].map((g) => `<option value="${esc(g)}">`).join("");
+  document.querySelectorAll("#site-list .site, #shared-list .site").forEach((row) => {
     row.onclick = (e) => {
       const s = sites.find((x) => x.id === row.dataset.id);
       if (e.ctrlKey || e.metaKey || e.shiftKey) setStudy(isTx(s) ? studyIds.filter((id) => id !== s.id) : [...studyIds, s.id]);
@@ -595,8 +610,14 @@ function renderStudySite() {
   const el = $("#study-site"); if (!el) return;
   const az = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
   const sorted = [...sites].sort(az);
-  const opts = (sel, skip) => `<option value="">— pick a location —</option>` +
-    sorted.filter((s) => s.id === sel || !skip.includes(s.id)).map((s) => `<option value="${esc(s.id)}" ${s.id === sel ? "selected" : ""}>${esc(s.name)}</option>`).join("");
+  const opt = (sel) => (s) => `<option value="${esc(s.id)}" ${s.id === sel ? "selected" : ""}>${esc(s.name)}</option>`;
+  const opts = (sel, skip) => {
+    const pick = sorted.filter((s) => s.id === sel || !skip.includes(s.id));
+    const own = pick.filter(isMine), shared = pick.filter((s) => !isMine(s));
+    return `<option value="">— pick a location —</option>` + (shared.length
+      ? `<optgroup label="My locations">${own.map(opt(sel)).join("")}</optgroup><optgroup label="Shared locations">${shared.map(opt(sel)).join("")}</optgroup>`
+      : own.map(opt(sel)).join(""));
+  };
   const [first, ...more] = studyIds;
   const s0 = sites.find((s) => s.id === first);
   el.innerHTML = `
@@ -672,12 +693,13 @@ function drawMarkers() {
   markers = {};
   for (const s of sites) {
     const tx = isTx(s);
+    if (!tx && s.shared && !showShared) continue;   // shared locations hidden (Sites tab), unless in the study
     const m = L.marker([s.lat, s.lon], { icon: markerIcon(s), draggable: false, title: s.name, zIndexOffset: tx ? 1000 : 0 }).addTo(tx ? map : otherPins);
     m.bindTooltip(s.name, { direction: "top", offset: [0, tx ? -14 : -20], permanent: tx, className: tx ? "tx-label" : "" });
     m.bindPopup(() => {
       const d = document.createElement("div");
       d.innerHTML = `<b>${esc(s.name)}</b>${s.notes ? `<br><i>${esc(s.notes)}</i>` : ""}<br><span class="meta">${esc(siteMeta(s))}</span><br>${coordText(s.lat, s.lon)} <span class="meta">(${datumOf(s.lat, s.lon)})</span><br><span class="meta">${esc(coordLines(s.lat, s.lon)).replace(/\n/g, "<br>")}</span>
-        <div class="popup-actions"><button data-a="cov">▶ Run coverage from here</button>${tx ? "" : `<button data-a="add" title="Add to the current study as another site of the same system">＋ Add to this study</button>`}<button data-a="pf">⟋ Path profile from here</button><button data-a="move" title="Unlock this pin so you can drag it to a new spot">✥ Move pin</button><button data-a="edit">✎ Edit location</button></div>`;
+        <div class="popup-actions"><button data-a="cov">▶ Run coverage from here</button>${tx ? "" : `<button data-a="add" title="Add to the current study as another site of the same system">＋ Add to this study</button>`}<button data-a="pf">⟋ Path profile from here</button>${canEditSite(s) ? `<button data-a="move" title="Unlock this pin so you can drag it to a new spot">✥ Move pin</button><button data-a="edit">✎ Edit location</button>` : `<button data-a="edit">View location</button>`}</div>`;
       d.querySelector('[data-a="cov"]').onclick = () => { m.closePopup(); setStudy([s.id]); runCoverage(); };
       d.querySelector('[data-a="add"]')?.addEventListener("click", () => { m.closePopup(); setStudy([...studyIds, s.id]); });
       d.querySelector('[data-a="edit"]').onclick = () => { m.closePopup(); openEditor(s); };
@@ -792,16 +814,22 @@ function edGroupSync() {
   $("#ed-group-all").textContent = `Use this color for all ${others.length + 1} in “${g}”`;
   return gc;
 }
+// shared locations: only Site Managers and administrators change them
+const canEditSite = (s) => !s.shared || !!meUser?.sites;
 function openEditor(s) {
   editing = s;
   const isNew = !s.id;
   $("#ed-title").textContent = isNew ? "New location" : `Edit ${s.name}`;
-  const others = !isNew && s.mine === false;   // someone else's shared location
-  $("#ed-delete").style.visibility = isNew || (others && !meUser?.admin) ? "hidden" : "visible";
+  // shared locations: only Site Managers and administrators share, unshare, edit or delete them
+  const admin = !!meUser?.sites, locked = !isNew && !!s.shared && !admin;
+  $("#ed-delete").style.visibility = isNew || locked ? "hidden" : "visible";
+  $("#ed-save").hidden = locked;
   $("#ed-shared").checked = !!s.shared;
-  $("#ed-shared").disabled = others && !meUser?.admin;
-  $("#ed-owner").hidden = !others;
-  $("#ed-owner").textContent = others ? `Shared by ${s.owner_name}. You can edit it; only ${s.owner_name} or an administrator can unshare or delete it.` : "";
+  $("#ed-shared").disabled = !admin;
+  $("#ed-shared").closest("label").hidden = !admin && !s.shared;
+  $("#ed-owner").hidden = !s.shared || isNew;
+  $("#ed-owner").textContent = locked ? `Shared${s.mine ? "" : ` by ${s.owner_name}`}: view only. Only a Site Manager or an administrator can change it.`
+    : s.shared && !s.mine ? `Shared by ${s.owner_name}.` : "";
   const d = { name: "", group: "", height_m: 30.48, ...s };
   if (!d.color) d.color = groupColor(d.group) || PALETTE[sites.length % PALETTE.length];
   for (const el of form.elements) {
@@ -853,7 +881,7 @@ form.elements.group.addEventListener("change", () => { const gc = groupColor(for
 form.elements.color.addEventListener("input", () => { colorPickRender(); edGroupSync(); });
 $("#ed-group-all").onclick = async () => {
   const g = form.elements.group.value.trim().toLowerCase(), col = form.elements.color.value;
-  const list = sites.filter((x) => x.id !== editing?.id && (x.group || "").trim().toLowerCase() === g && x.color !== col);
+  const list = sites.filter((x) => x.id !== editing?.id && canEditSite(x) && (x.group || "").trim().toLowerCase() === g && x.color !== col);
   for (const x of list) await api("PUT", "/api/sites", { ...x, color: col });
   await loadAll(); edGroupSync(); status(`Recolored ${list.length} location(s) in “${form.elements.group.value.trim()}”`, "", 2500);
 };
@@ -894,7 +922,10 @@ function openRadioEditor(r) {
   $("#rd-delete").textContent = tpl ? "Remove template" : "Delete";
   $("#rd-delete").style.visibility = r ? "visible" : "hidden";
   const d = { name: "", kind: "station", antenna: "custom", freq_mhz: num($("#m-freq").value, 146.52), power_w: 50, gain_dbi: 0, loss_db: 0, duplexer: "cavity", ...editingRadio };
-  rform.elements.antenna.innerHTML = Object.entries(ANTENNAS).map(([k, a]) => `<option value="${k}">${esc(a.label)}${a.gain != null ? ` · ${fmtU(a.gain, "dBi")}` : ""}${a.bw ? `, ${a.bw}° beam` : ""}</option>`).join("");
+  const g1 = (g) => (U.gain === "dBd" ? `${+(g - 2.15).toFixed(1)} dBd` : `${g} dBi`);
+  const antOpt = ([k, a]) => `<option value="${k}">${esc(a.label)}${a.gains ? ` · ${g1(a.gains[0])} / ${g1(a.gains[1])} (2 m / 70 cm)` : a.gain != null ? ` · ${g1(a.gain)}` : ""}${a.bw ? `, ${a.bw}° beam` : ""}</option>`;
+  rform.elements.antenna.innerHTML = antOpt(["custom", ANTENNAS.custom]) + ANT_GROUPS.filter((g) => g !== "Other").map((g) =>
+    `<optgroup label="${esc(g)}">${Object.entries(ANTENNAS).filter(([, a]) => a.group === g).map(antOpt).join("")}</optgroup>`).join("");
   rform.elements.duplexer.innerHTML = Object.entries(DUPLEXERS).map(([k, x]) => `<option value="${k}">${esc(x.label)}</option>`).join("");
   for (const el of rform.elements) if (el.name) el.dataset.u ? setMetric(el, d[el.name]) : (el.value = d[el.name] ?? "");
   fmtMHzInputs(rform);
@@ -935,8 +966,10 @@ function radioKindSync(userChange) {
 }
 rform.elements.kind.addEventListener("change", () => radioKindSync(true));
 rform.elements.duplexer.addEventListener("change", () => { radioKindSync(true); radioInfo(); });
-rform.elements.freq_mhz.addEventListener("change", () => { radioKindSync(true); radioInfo(); });
-$("#rd-band").addEventListener("change", () => { radioKindSync(true); radioInfo(); });
+// a dual-band antenna's gain follows the frequency
+const antFollow = () => { const a = ANTENNAS[rform.elements.antenna.value]; if (a?.gains) setMetric(rform.elements.gain_dbi, antGain(a, num(rform.elements.freq_mhz.value))); };
+rform.elements.freq_mhz.addEventListener("change", () => { antFollow(); radioKindSync(true); radioInfo(); });
+$("#rd-band").addEventListener("change", () => { antFollow(); radioKindSync(true); radioInfo(); });
 rform.elements.input_mhz.addEventListener("input", () => radioKindSync(false));
 $("#rd-offset").addEventListener("change", () => {
   const v = $("#rd-offset").value;
@@ -945,14 +978,15 @@ $("#rd-offset").addEventListener("change", () => {
   radioKindSync(false);
 });
 rform.elements.antenna.addEventListener("change", () => {
-  const a = ANTENNAS[rform.elements.antenna.value];
-  if (a?.gain != null) setMetric(rform.elements.gain_dbi, a.gain);
+  const a = ANTENNAS[rform.elements.antenna.value], g = antGain(a, num(rform.elements.freq_mhz.value));
+  if (g != null) setMetric(rform.elements.gain_dbi, g);
   if (a) { rform.elements.bw.value = a.bw ?? ""; rform.elements.fb.value = a.fb ?? ""; }
   radioKindSync(false); radioInfo();
 });
 rform.elements.gain_dbi.addEventListener("input", () => {
   const a = ANTENNAS[rform.elements.antenna.value];
-  if (a?.gain != null && Math.abs((inMetric(rform.elements.gain_dbi) ?? NaN) - a.gain) > 0.01) rform.elements.antenna.value = "custom";
+  const g = antGain(a, num(rform.elements.freq_mhz.value));
+  if (g != null && Math.abs((inMetric(rform.elements.gain_dbi) ?? NaN) - g) > 0.01) rform.elements.antenna.value = "custom";
 });
 $("#btn-add-radio").onclick = () => openRadioEditor(null);
 $("#rd-cancel").onclick = () => ($("#radio-editor").hidden = true);
@@ -1045,7 +1079,7 @@ async function importCSV(text) {
     const name = get("name"), gc = fromMaidenhead(get("grid"));
     const lat = g("lat") ?? gc?.lat, lon = g("lon") ?? gc?.lon;
     if (!name || lat == null || lon == null || Math.abs(lat) > 90 || Math.abs(lon) > 180) { skipped.push(n + 1); continue; }
-    const old = sites.find((s) => s.name.toLowerCase() === name.toLowerCase());
+    const old = sites.find((s) => canEditSite(s) && s.name.toLowerCase() === name.toLowerCase());
     const doc = { ...(old || {}), name, lat, lon };
     for (const k of LEGACY_SITE_FIELDS) delete doc[k];   // locations are places; radio columns are ignored
     if (idx.group != null) doc.group = get("group");
@@ -1067,7 +1101,12 @@ async function importJSON(text) {
   const j = JSON.parse(text);
   const list = Array.isArray(j) ? j : j.sites || [];
   for (const r of j.radios || []) await api("PUT", "/api/radios", r);
-  for (const s of list) { const d = { ...s }; for (const k of LEGACY_SITE_FIELDS) delete d[k]; await api("PUT", "/api/sites", d); }
+  for (const s of list) {
+    const d = { ...s }; for (const k of LEGACY_SITE_FIELDS) delete d[k];
+    const cur = d.id && sites.find((x) => x.id === d.id);
+    if (cur && !canEditSite(cur)) delete d.id;   // a shared location you can't change: import a copy of your own
+    await api("PUT", "/api/sites", d);
+  }
   if (j.settings) applySettings(j.settings);
   return `Imported ${list.length} location(s)` + (j.radios?.length ? ` and ${j.radios.length} radio profile(s)` : "");
 }
@@ -1361,7 +1400,7 @@ function applySettings(s) {
   setMetric($("#r-height"), r.height_m ?? 1.524); setMetric($("#r-gain"), r.gain_dbi ?? 0); $("#r-loss").value = r.loss_db ?? 0; $("#r-thr").value = r.threshold_dbm ?? -110;
   // the Study sliders start from the Settings defaults (older saved settings: from the last values saved)
   const dRad = "def_radius_km" in s ? s.def_radius_km : s.auto_radius === false ? s.radius_km : null;
-  const dRes = "def_res_m" in s ? s.def_res_m : s.res_auto ? null : s.resolution_m ?? 60.96;
+  const dRes = "def_res_m" in s ? s.def_res_m : s.res_auto ? null : s.resolution_m ?? 91.44;
   defsFill(dRad, dRes); applyDefaults();
   if (s.unit_prefs) { const { len, ...rest } = s.unit_prefs; setUnits(len === "metric" || len === "imperial" ? len : null, rest); }
   if (s.map_defaults) {
@@ -1508,7 +1547,7 @@ async function runCoverage() {
   // computes; it is swapped out only when the new study arrives, and kept if the run fails.
   $("#btn-run").disabled = true;
   busy(st.auto_radius ? "Finding where coverage ends, then computing the study…" : `Computing coverage for ${on.length} site${on.length > 1 ? "s" : ""}…`,
-    `cov:${st.model.study_type}:${st.auto_radius ? "auto" : Math.round(st.radius_km)}:${st.resolution_m ?? "auto"}:${on.length}`, studyEstimate(on.length));
+    `cov:${st.model.study_type}:${st.auto_radius ? "auto" : Math.round(st.radius_km)}:${st.resolution_m ?? "auto"}:${on.length}`, ...(() => { const e = studyEstimate(on.length); return e?.t != null ? [e.t] : [null, e?.hi ?? null]; })());
   try {
     const t = st.model.study_type;
     const classes = t === "signal" ? [] : st.classes;
@@ -2235,6 +2274,14 @@ function openSpotDialog() {
 $("#sp-radio").onchange = () => ($("#sp-custom").hidden = !!$("#sp-radio").value);
 $("#sp-cancel").onclick = () => ($("#spot-dialog").hidden = true);
 $("#sp-clear").onclick = () => { clearSpots(); status("Best spot cleared", "", 1500); };
+// Clear the map without reloading: what a refresh would drop, and nothing saved.
+$("#btn-clear").onclick = () => {
+  if (tool) setTool(null);
+  clearStudy(); clearProfilePoints(); clearSpots(); searchLayer.clearLayers();
+  $("#drawer").hidden = true; $("#links-drawer").hidden = true;
+  map.closePopup();
+  status("Map cleared", "", 1500);
+};
 $("#spot-form").onsubmit = async (e) => {
   e.preventDefault();
   const r = radios.find((x) => x.id === $("#sp-radio").value);
@@ -2315,11 +2362,14 @@ function radiusPicks() {
 }
 // Resolution: same pattern as the radius. Auto picks the cell size from the radius (and the
 // server's cell limit); the slider has five fixed cell sizes.
-const RES_STOPS = [30.48, 60.96, 152.4, 304.8, 402.336];
+// cell sizes: 100, 150, 200, 300, 500, 750, 1000 ft and ¼ mi (each step is about 1.5–2× the cells of the next)
+const RES_STOPS = [30.48, 45.72, 60.96, 91.44, 152.4, 228.6, 304.8, 402.336];
 // resLabel: both systems (reading, menus); resTick: the chosen one only, for the slider's tick marks
-const resTick = (m) => (m > 400 ? (imp() ? "¼ mi" : "400 m") : imp() ? `${Math.round((m * FT) / 5) * 5} ft` : `${Math.round(m)} m`);
-const resLabel = (m) => (m > 400 ? (imp() ? "¼ mi (400 m)" : "400 m (¼ mi)") : imp() ? `${Math.round((m * FT) / 5) * 5} ft (${Math.round(m)} m)` : `${Math.round(m)} m (${Math.round((m * FT) / 5) * 5} ft)`);
-defsFill(null, 60.96);   // built-in defaults (auto radius, 200 ft) until saved settings load
+const resMet = (m) => (m < 100 ? Math.round(m / 5) * 5 : Math.round(m / 10) * 10);   // round metric names: 45, 60, 150, 230 m
+const resFt = (m) => Math.round((m * FT) / 5) * 5;
+const resTick = (m) => (m > 400 ? (imp() ? "¼ mi" : "400 m") : imp() ? `${resFt(m)} ft` : `${resMet(m)} m`);
+const resLabel = (m) => (m > 400 ? (imp() ? "¼ mi (400 m)" : "400 m (¼ mi)") : imp() ? `${resFt(m)} ft (${resMet(m)} m)` : `${resMet(m)} m (${resFt(m)} ft)`);
+defsFill(null, 91.44);   // built-in defaults (auto radius, 300 ft) until saved settings load
 // The server caps cells per study (PROPMAP_MAX_CELLS), so the finest
 // cell size depends on the radius: about the study's width / sqrt(cap). Say so before the run.
 let maxCells = 0, autoCells = 0, secPerMcell = 0;
@@ -2336,14 +2386,26 @@ function maxRadiusUser() {
 }
 // How long a study should take on this server: its measured seconds per million cells per site,
 // times the cells the radius and cell size make, times the sites (plus the reach probe for auto radius).
+// With the automatic radius the size isn't known until the reach probe runs, so the estimate
+// uses the last auto-sized study of the same site(s) when there is one ({ t }); otherwise a range
+// ({ lo, hi }): a small study up to the farthest the probe looks, capped by the cell limit.
+const probeLimitKm = (f) => (f < 100 ? 300 : f < 500 ? 240 : f < 1500 ? 160 : 100);
 function studyEstimate(nsites) {
   if (!secPerMcell) return null;
-  const want = num($("#s-res").value);
-  const km = autoRadius ? (want != null ? radiusForRes(want) : null) : radiusKm();
-  let cells;
-  if (want == null) cells = autoCells;
-  else cells = Math.min(maxCells, km ? ((2 * km * 1000) / want) ** 2 : maxCells);
-  return 2 + secPerMcell * (cells / 1e6) * Math.max(1, nsites) + (autoRadius ? 4 : 0);
+  const want = num($("#s-res").value), n = Math.max(1, nsites);
+  const time = (km) => {
+    const cells = want == null ? autoCells : Math.min(maxCells, ((2 * km * 1000) / want) ** 2);
+    return 1.12 * (2 + secPerMcell * (cells / 1e6) * n + (autoRadius ? 4 : 0));   // +12%: runs tend to go a bit long
+  };
+  if (!autoRadius) return { t: time(radiusKm() || radiusForRes(want || 60)) };
+  const cap = want == null ? Infinity : radiusForRes(want);
+  const same = study?.auto_radius && (study.sites || []).map((s) => s.id).sort().join() === [...studyIds].sort().join();
+  if (same) {
+    const r = Math.max(8, study.auto_radius.reach_km * 1.1), u = imp() ? 5 * 1.609344 : 5;
+    return { t: time(Math.min(cap, Math.ceil(r / u) * u, study.auto_radius.probe_km)) };
+  }
+  const hi = Math.min(cap, probeLimitKm(num($("#m-freq").value, 146.52)));
+  return { lo: time(Math.min(hi, 16)), hi: time(hi) };
 }
 const radiusKm = () => { const r = num($("#s-radius").value); return r == null ? null : (imp() ? r / MI : r); };
 const finestRes = (km) => (maxCells && km ? (2 * km * 1000) / Math.sqrt(maxCells) : 0);
@@ -2352,7 +2414,9 @@ function resNote() {
   const el = $("#s-res-note"); if (!el) return;
   const want = num($("#s-res").value);
   const n = Math.max(1, sites.filter(isTx).length), est = studyEstimate(n);
-  const time = est ? ` About ${mmss(est)} to compute${n > 1 ? ` (${n} sites)` : ""}.` : "";
+  const time = !est ? "" : est.t != null ? ` About ${mmss(est.t)} to compute${n > 1 ? ` (${n} sites)` : ""}.`
+    : Math.round(est.hi) - Math.round(est.lo) < 5 ? ` About ${mmss(est.hi)} to compute${n > 1 ? ` (${n} sites)` : ""}.`
+    : ` About ${mmss(est.lo)}–${mmss(est.hi)} to compute${n > 1 ? ` (${n} sites)` : ""}, depending on how far the coverage reaches (run once and it knows).`;
   if (!maxCells) { el.textContent = time.trim(); return; }
   if (want == null) { el.textContent = `Auto: about ${Math.round(Math.sqrt(autoCells))} × ${Math.round(Math.sqrt(autoCells))} cells, whatever the radius.${time}`; return; }
   const cap = maxRadiusUser(), u = imp() ? "mi" : "km";
@@ -2360,9 +2424,11 @@ function resNote() {
 }
 function resPicks() {
   const v = num($("#s-res").value), auto = v == null;
-  const i = auto ? 2 : RES_STOPS.reduce((b, x, k) => (Math.abs(x - v) < Math.abs(RES_STOPS[b] - v) ? k : b), 0);
+  const i = auto ? 3 : RES_STOPS.reduce((b, x, k) => (Math.abs(x - v) < Math.abs(RES_STOPS[b] - v) ? k : b), 0);
   $("#s-res-range").value = i;
-  $("#s-res-ticks").innerHTML = RES_STOPS.map((m, k) => `<span style="left:${(k / 4) * 100}%">${resTick(m)}</span>`).join("");
+  // eight ticks don't fit with units on each: the unit goes on the first (and ¼ mi says its own)
+  const n = RES_STOPS.length - 1;
+  $("#s-res-ticks").innerHTML = RES_STOPS.map((m, k) => `<span style="left:${(k / n) * 100}%">${k === 0 || m > 400 ? resTick(m) : resTick(m).replace(/ (ft|m)$/, "")}</span>`).join("");
   $("#s-res-auto").classList.toggle("on", auto);
   $("#res-field").classList.toggle("auto", auto);
   $("#s-res-val").textContent = auto ? (study ? `Auto: from the radius (last study ${fmtLen1(study.resolution_m)})` : "Auto: from the radius") : resLabel(RES_STOPS[i]);
@@ -2449,10 +2515,18 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.q
 
 api("GET", "/api/me").then((u) => {
   meUser = u;
-  $("#user-name").textContent = u.username;
-  $("#menu-users").hidden = !u.admin;
+  $("#user-name").textContent = u.acting_by ? `as ${u.username}` : u.username;
+  $("#menu-users").hidden = !u.admin || !!u.acting_by;
+  $("#menu-act-stop").hidden = !u.acting_by;
+  if (u.acting_by) {
+    $("#btn-user").classList.add("acting");
+    $("#btn-user").title = `${u.acting_by.username}, acting as ${u.username}: everything you do is saved as theirs. Back to my account is in this menu.`;
+  }
   $("#pw-user").value = u.username;
 }).catch(() => {});
+async function stopActing() {
+  try { await api("POST", "/api/act/stop"); location.reload(); } catch (err) { status(err.message, "err", 5000); }
+}
 $("#btn-user").onclick = (e) => {
   e.stopPropagation();
   const pop = $("#user-pop"); pop.hidden = !pop.hidden;
@@ -2462,7 +2536,8 @@ document.addEventListener("click", (e) => { if (!e.target.closest(".user-menu"))
 $("#user-pop").addEventListener("click", async (e) => {
   const a = e.target.dataset.a; if (!a) return;
   $("#user-pop").hidden = true;
-  if (a === "logout") { await fetch("/api/logout", { method: "POST" }); location.replace("/"); }
+  if (a === "act-stop") stopActing();
+  else if (a === "logout") { await fetch("/api/logout", { method: "POST" }); location.replace("/"); }
   else if (a === "email") {
     $("#em-addr").value = meUser?.email || ""; $("#em-name").value = meUser?.name || ""; $("#em-call").value = meUser?.callsign || "";
     $("#em-err").textContent = ""; modalOpen("#email-dialog");
@@ -2493,8 +2568,8 @@ async function loadUsers() {
   usersList = await api("GET", "/api/users");
   $("#users-body").innerHTML = usersList.map((u) => `<tr data-id="${esc(u.id)}">
     <td class="${u.disabled ? "off" : ""}">${esc(u.username)}${u.id === meUser?.id ? " <span class='meta'>(you)</span>" : ""}</td>
-    <td>${u.callsign ? `<b>${esc(u.callsign)}</b> ` : ""}${esc(u.name || (u.callsign ? "" : "—"))}</td><td class="meta">${esc(u.email || "—")}</td><td>${u.admin ? "Administrator" : "User"}${u.disabled ? " · disabled" : ""}</td><td>${esc(when(u.last_login))}</td>
-    <td><button type="button" class="secondary small" data-a="edit">Edit</button>${u.id === meUser?.id ? "" : ` <button type="button" class="small danger" data-a="del">Delete</button>`}</td></tr>`).join("");
+    <td>${u.callsign ? `<b>${esc(u.callsign)}</b> ` : ""}${esc(u.name || (u.callsign ? "" : "—"))}</td><td class="meta em">${esc(u.email || "—")}</td><td>${({ admin: "Administrator", manager: "Site Manager", power: "Power User" })[u.role] || "User"}${u.disabled ? " · disabled" : ""}</td><td>${esc(when(u.last_login))}</td>
+    <td>${u.id === meUser?.id || u.disabled ? "" : `<button type="button" class="warn small" data-a="act" title="Use PropMap as ${esc(u.username)}: set up their locations, settings and studies">Impersonate</button> `}<button type="button" class="secondary small" data-a="edit">Edit</button>${u.id === meUser?.id ? "" : ` <button type="button" class="small danger" data-a="del">Delete</button>`}</td></tr>`).join("");
 }
 function editUser(u) {
   editingUser = u;
@@ -2503,7 +2578,7 @@ function editUser(u) {
   $("#ue-pw").value = "";
   $("#ue-pw-label").textContent = u ? "New password (leave blank to keep the current one)" : "Password (at least 8 characters)";
   $("#ue-email").value = u?.email || ""; $("#ue-fullname").value = u?.name || ""; $("#ue-call").value = u?.callsign || "";
-  $("#ue-admin").checked = !!u?.admin; $("#ue-disabled").checked = !!u?.disabled;
+  $("#ue-role").value = u?.role || "user"; $("#ue-disabled").checked = !!u?.disabled;
   $("#ue-disabled").disabled = u?.id === meUser?.id;
   $("#ue-err").textContent = "";
   $("#user-edit").hidden = false; $("#ue-name").focus();
@@ -2511,7 +2586,7 @@ function editUser(u) {
 $("#users-add").onclick = () => editUser(null);
 $("#ue-cancel").onclick = () => ($("#user-edit").hidden = true);
 $("#ue-save").onclick = async () => {
-  const body = { username: $("#ue-name").value.trim(), email: $("#ue-email").value.trim(), name: $("#ue-fullname").value, callsign: $("#ue-call").value, admin: $("#ue-admin").checked, disabled: $("#ue-disabled").checked };
+  const body = { username: $("#ue-name").value.trim(), email: $("#ue-email").value.trim(), name: $("#ue-fullname").value, callsign: $("#ue-call").value, role: $("#ue-role").value, disabled: $("#ue-disabled").checked };
   if ($("#ue-pw").value) body.password = $("#ue-pw").value;
   try {
     if (editingUser) await api("PUT", `/api/users/${editingUser.id}`, body);
@@ -2523,6 +2598,9 @@ $("#users-body").addEventListener("click", async (e) => {
   const b = e.target.closest("button"); if (!b) return;
   const u = usersList.find((x) => x.id === b.closest("tr").dataset.id);
   if (b.dataset.a === "edit") editUser(u);
+  else if (b.dataset.a === "act") {
+    try { await api("POST", `/api/users/${u.id}/act`); location.reload(); } catch (err) { status(err.message, "err", 5000); }
+  }
   else if (b.dataset.a === "del") {
     // two-step delete in the row itself (no browser dialog): first click arms, second deletes
     if (b.dataset.armed) {

@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.4.0 — 2026-12-30
+
+- **Impersonate a user**: administrators can use PropMap as another user (Manage users → *Impersonate*) to set
+  up their locations, settings and studies; the account button turns orange until *Back to my
+  account*. Starts and stops are logged.
+- **Roles**: User, **Power User**, **Site Manager** and Administrator. Shared locations are seen by
+  Power Users, Site Managers and administrators only; only Site Managers and administrators
+  share, unshare, edit or delete them (before, every user saw and could edit them); only
+  administrators manage users. Pick the role in Manage users, or `propmap-user role NAME
+  user|power|manager|admin`; existing non-administrators start as Users.
+- Shared locations get their own **Shared locations** section on the Sites tab, apart from My
+  locations, with a Hide / Show button (list and map pins; remembered); the study-site picker
+  groups them separately.
+- Resolution has in-between steps: 150, 300 and 750 ft join 100, 200, 500, 1000 ft and ¼ mi, so
+  there's a middle ground between a long 200 ft run and a quick 500 ft one.
+- The time estimate under Resolution changes with the cell size. With Auto radius it uses the reach
+  of the last auto-sized run of the same site, or shows a range before the first; estimates include
+  a 12% margin.
+- Radios have their own **Radios** tab (My radios and the templates); Sites is now locations only.
+- **✕ Clear** in the header takes the coverage, outlines, path profile, best spot and search pins off
+  the map without reloading; locations, study sites and settings stay.
+- More antenna presets, grouped in the menu: long handheld whip, half-wave and dual-band mobile
+  whips, J-pole / Slim Jim, discone, dual-band base verticals (gain by band), halo and Big Wheel
+  (horizontal), 7- and 11-element Yagis, Moxon, 2- and 4-element quads, log-periodic, 90° and
+  120° panels, and 60°, 90° and 120° microwave sectors.
+- The built-in default resolution is now 300 ft (was 200 ft); a default you saved in Settings stays.
+- Manage users is wider, so names, addresses and dates no longer wrap.
+
 ## 1.3.0 — 2026-12-27
 
 - **Password reset by email**: "Forgot your password?" on the sign-in page emails a one-hour,

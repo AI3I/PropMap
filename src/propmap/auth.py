@@ -24,10 +24,14 @@ def _conn():
         id TEXT PRIMARY KEY, username TEXT UNIQUE COLLATE NOCASE, pw TEXT, admin INTEGER DEFAULT 0,
         disabled INTEGER DEFAULT 0, created REAL, last_login REAL)""")
     c.execute("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id TEXT, expires REAL)")
+    if "as_user" not in [r[1] for r in c.execute("PRAGMA table_info(sessions)")]:
+        c.execute("ALTER TABLE sessions ADD COLUMN as_user TEXT")   # an administrator acting as another user
     cols = [r[1] for r in c.execute("PRAGMA table_info(users)")]
     for col in ("email", "name", "callsign"):
         if col not in cols:
             c.execute(f"ALTER TABLE users ADD COLUMN {col} TEXT")
+    if "power" not in cols:   # 1 Power User (sees shared locations), 2 Site Manager (also changes them)
+        c.execute("ALTER TABLE users ADD COLUMN power INTEGER DEFAULT 0")
     # password-reset links: only a hash of the token is kept; one hour, single use
     c.execute("CREATE TABLE IF NOT EXISTS resets (token_hash TEXT PRIMARY KEY, user_id TEXT, expires REAL)")
     return c
@@ -129,10 +133,20 @@ def check_password(pw, stored):
 def _row(r):
     return None if r is None else {"id": r[0], "username": r[1], "admin": bool(r[3]), "disabled": bool(r[4]),
                                    "created": r[5], "last_login": r[6], "email": r[7] or "", "name": r[8] or "",
-                                   "callsign": r[9] or ""}
+                                   "callsign": r[9] or "", "power": bool(r[3] or r[10]),
+                                   "sites": bool(r[3] or (r[10] or 0) >= 2),   # may change shared locations
+                                   "role": "admin" if r[3] else {1: "power", 2: "manager"}.get(r[10] or 0, "user")}
 
 
-_COLS = "id, username, pw, admin, disabled, created, last_login, email, name, callsign"
+_COLS = "id, username, pw, admin, disabled, created, last_login, email, name, callsign, power"
+ROLES = ("user", "power", "manager", "admin")
+
+
+def role_flags(role):
+    """(admin, power level) for a role name: power 1 = Power User, 2 = Site Manager."""
+    if role not in ROLES:
+        raise ValueError("the role must be user, power, manager or admin")
+    return role == "admin", {"power": 1, "manager": 2}.get(role, 0)
 
 
 def display_name(u):
@@ -189,21 +203,21 @@ def _check_pw(pw):
     return pw
 
 
-def add_user(username, password=None, admin=False, pw_hash=None, email=None, name=None, callsign=None):
+def add_user(username, password=None, admin=False, pw_hash=None, email=None, name=None, callsign=None, power=False):
     username = _check_name(username)
     email, name, callsign = _check_email(email), _check_person(name), _check_call(callsign)
     pw = pw_hash or hash_password(_check_pw(password))
     uid = secrets.token_hex(5)
     try:
         with store._lock, _conn() as c:
-            c.execute("INSERT INTO users (id, username, pw, admin, disabled, created, email, name, callsign) VALUES (?,?,?,?,0,?,?,?,?)",
-                      (uid, username, pw, int(bool(admin)), time.time(), email, name, callsign))
+            c.execute("INSERT INTO users (id, username, pw, admin, disabled, created, email, name, callsign, power) VALUES (?,?,?,?,0,?,?,?,?,?)",
+                      (uid, username, pw, int(bool(admin)), time.time(), email, name, callsign, int(power or 0)))
     except sqlite3.IntegrityError:
         raise ValueError(f"there is already a user called {username}")
     return get_user(uid)
 
 
-def update_user(uid, username=None, password=None, admin=None, disabled=None, email=None, name=None, callsign=None):
+def update_user(uid, username=None, password=None, admin=None, disabled=None, email=None, name=None, callsign=None, power=None):
     sets, args = [], []
     if name is not None:
         sets.append("name=?"); args.append(_check_person(name))
@@ -217,6 +231,8 @@ def update_user(uid, username=None, password=None, admin=None, disabled=None, em
         sets.append("pw=?"); args.append(hash_password(_check_pw(password)))
     if admin is not None:
         sets.append("admin=?"); args.append(int(bool(admin)))
+    if power is not None:
+        sets.append("power=?"); args.append(int(power))
     if disabled is not None:
         sets.append("disabled=?"); args.append(int(bool(disabled)))
     if sets:
@@ -256,17 +272,34 @@ def sign_in(username, password):
             c.execute("UPDATE users SET pw=? WHERE id=?", (hash_password(password), r[0]))
         c.execute("UPDATE users SET last_login=? WHERE id=?", (time.time(), r[0]))
         c.execute("DELETE FROM sessions WHERE expires<?", (time.time(),))
-        c.execute("INSERT INTO sessions VALUES (?,?,?)", (token, r[0], time.time() + SESSION_DAYS * 86400))
+        c.execute("INSERT INTO sessions (token, user_id, expires) VALUES (?,?,?)", (token, r[0], time.time() + SESSION_DAYS * 86400))
     return token
 
 
 def session_user(token):
+    """The user a session acts for. An administrator acting as someone else gets that user, with
+    acting_by naming the administrator; it lapses if they stop being an administrator or the
+    other user is disabled or deleted."""
     if not token:
         return None
+    cols = ', '.join('u.' + k.strip() for k in _COLS.split(','))
     with store._lock, _conn() as c:
-        r = c.execute(f"""SELECT {', '.join('u.' + k.strip() for k in _COLS.split(','))} FROM sessions s JOIN users u ON u.id=s.user_id
+        r = c.execute(f"""SELECT {cols}, s.as_user FROM sessions s JOIN users u ON u.id=s.user_id
                          WHERE s.token=? AND s.expires>? AND u.disabled=0""", (token, time.time())).fetchone()
-    return _row(r)
+        if r is None:
+            return None
+        real = _row(r[:-1])
+        if r[-1] and real["admin"]:
+            t = c.execute(f"SELECT {_COLS} FROM users WHERE id=? AND disabled=0", (r[-1],)).fetchone()
+            if t:
+                return {**_row(t), "acting_by": {"id": real["id"], "username": real["username"]}}
+    return real
+
+
+def act_as(token, user_id):
+    """Start (user_id) or stop (None) acting as another user in this session."""
+    with store._lock, _conn() as c:
+        c.execute("UPDATE sessions SET as_user=? WHERE token=?", (user_id, token))
 
 
 def sign_out(token):

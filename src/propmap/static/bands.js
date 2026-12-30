@@ -145,19 +145,47 @@ const DUPLEXERS = {
 // ---------------------------------------------------------------- antennas
 // Gains in dBi (dBd + 2.15). Directional ones set a beamwidth and front/back ratio; the
 // location's azimuth says which way they point.
+// Antenna presets for radio profiles, grouped as the menu shows them. gain in dBi; gains = [2 m, 70 cm]
+// for dual-band antennas (the one nearer the radio's frequency applies); bw = horizontal -3 dB
+// beamwidth (directional only), fb = front-to-back. Figures are typical published dBi; vendor
+// numbers for verticals run optimistic, so real-world gain is often a dB or two lower.
+const ANT_GROUPS = ["Handheld & mobile", "Base: vertical omni", "Base: horizontal omni (SSB / weak signal)", "Directional", "Microwave / data", "Other"];
 const ANTENNAS = {
-  custom: { label: "Custom gain" },
-  duck: { label: "Handheld rubber duck", gain: -2 },
-  quarter: { label: "Quarter-wave whip / ground plane", gain: 2.1 },
-  fiveeighth: { label: "5/8-wave ground plane", gain: 3 },
-  dipole: { label: "Folded dipole, single, side-mounted", gain: 2.1, note: "Side-mounting skews the pattern toward the open side by a few dB." },
-  fd2: { label: "Folded dipole array, 2-bay (3 dBd)", gain: 5.1 },
-  fd4: { label: "Folded dipole array, 4-bay (6 dBd)", gain: 8.1, note: "Narrow vertical beam: close-in coverage below the tower can be weaker than shown." },
-  col3: { label: "Fiberglass collinear, 3 dBd", gain: 5.1 },
-  col6: { label: "Fiberglass collinear, 6 dBd", gain: 8.1, note: "Narrow vertical beam: close-in coverage below the tower can be weaker than shown." },
-  col9: { label: "Fiberglass collinear, 9 dBd (UHF)", gain: 11.1, note: "Very narrow vertical beam; usually needs downtilt. Close-in coverage can be weaker than shown." },
-  yagi3: { label: "Yagi, 3-element", gain: 7.5, bw: 70, fb: 15 },
-  yagi5: { label: "Yagi, 5-element", gain: 9.5, bw: 55, fb: 18 },
-  corner: { label: "Corner reflector", gain: 10, bw: 60, fb: 20 },
-  dish: { label: "Dish / grid (microwave links)", gain: 24, bw: 10, fb: 30 },
+  custom: { label: "Custom gain", group: "Other" },
+  duck: { label: "Handheld rubber duck", gain: -2, group: "Handheld & mobile" },
+  hhwhip: { label: "Handheld long whip (aftermarket, about ¼ wave on 2 m)", gain: 0, group: "Handheld & mobile" },
+  quarter: { label: "Quarter-wave whip / ground plane", gain: 2.1, group: "Handheld & mobile" },
+  halfmob: { label: "Half-wave mobile whip", gain: 2.1, group: "Handheld & mobile" },
+  fiveeighth: { label: "5/8-wave whip / ground plane", gain: 3, group: "Handheld & mobile" },
+  dbmob: { label: "Dual-band mobile whip, about 1 m", gains: [2.15, 5.5], group: "Handheld & mobile" },
+  dbmobl: { label: "Dual-band mobile whip, about 1.5 m", gains: [4.5, 7.2], group: "Handheld & mobile" },
+  jpole: { label: "J-pole / Slim Jim (end-fed half-wave)", gain: 2.1, group: "Base: vertical omni" },
+  discone: { label: "Discone (wideband)", gain: 0, group: "Base: vertical omni", note: "Wideband but low gain; best suited to receive and scanner sites." },
+  dipole: { label: "Folded dipole, single, side-mounted", gain: 2.1, group: "Base: vertical omni", note: "Side-mounting skews the pattern toward the open side by a few dB." },
+  fd2: { label: "Folded dipole array, 2-bay (3 dBd)", gain: 5.1, group: "Base: vertical omni" },
+  fd4: { label: "Folded dipole array, 4-bay (6 dBd)", gain: 8.1, group: "Base: vertical omni", note: "Narrow vertical beam: close-in coverage below the tower can be weaker than shown." },
+  col3: { label: "Fiberglass collinear, 3 dBd", gain: 5.1, group: "Base: vertical omni" },
+  col6: { label: "Fiberglass collinear, 6 dBd", gain: 8.1, group: "Base: vertical omni", note: "Narrow vertical beam: close-in coverage below the tower can be weaker than shown." },
+  col9: { label: "Fiberglass collinear, 9 dBd (UHF)", gain: 11.1, group: "Base: vertical omni", note: "Very narrow vertical beam; usually needs downtilt. Close-in coverage can be weaker than shown." },
+  dbbase: { label: "Dual-band base vertical, about 1.7 m", gains: [4.5, 7.2], group: "Base: vertical omni" },
+  dbbasel: { label: "Dual-band base vertical, about 5 m", gains: [8.3, 11.7], group: "Base: vertical omni", note: "Vendor figures; narrow vertical beam, so close-in coverage can be weaker than shown." },
+  halo: { label: "Halo / squalo", gain: -1, group: "Base: horizontal omni (SSB / weak signal)", note: "Horizontally polarized: set Polarization to Horizontal on the Study tab." },
+  bigwheel: { label: "Big Wheel / stacked loops", gain: 3, group: "Base: horizontal omni (SSB / weak signal)", note: "Horizontally polarized: set Polarization to Horizontal on the Study tab." },
+  yagi3: { label: "Yagi, 3-element", gain: 7.5, bw: 70, fb: 15, group: "Directional" },
+  yagi5: { label: "Yagi, 5-element", gain: 9.5, bw: 55, fb: 18, group: "Directional" },
+  yagi7: { label: "Yagi, 7-element", gain: 11, bw: 45, fb: 20, group: "Directional" },
+  yagi11: { label: "Yagi, 11-element (long boom)", gain: 13.5, bw: 34, fb: 22, group: "Directional" },
+  moxon: { label: "Moxon (2-element)", gain: 6, bw: 75, fb: 25, group: "Directional", note: "Unusually clean rear: good for rejecting a station behind you." },
+  quad2: { label: "Cubical quad, 2-element", gain: 7.5, bw: 65, fb: 20, group: "Directional" },
+  quad4: { label: "Cubical quad, 4-element", gain: 10.5, bw: 50, fb: 22, group: "Directional" },
+  lpda: { label: "Log-periodic (wideband)", gain: 7, bw: 70, fb: 18, group: "Directional" },
+  corner: { label: "Corner reflector", gain: 10, bw: 60, fb: 20, group: "Directional" },
+  panel90: { label: "Panel, 90° (VHF/UHF land mobile)", gain: 10, bw: 90, fb: 25, group: "Directional" },
+  panel120: { label: "Panel, 120° (VHF/UHF land mobile)", gain: 8.5, bw: 120, fb: 22, group: "Directional" },
+  sector60: { label: "Sector, 60° (2.4 / 5 GHz)", gain: 19, bw: 60, fb: 25, group: "Microwave / data" },
+  sector90: { label: "Sector, 90° (2.4 / 5 GHz)", gain: 17, bw: 90, fb: 25, group: "Microwave / data" },
+  sector120: { label: "Sector, 120° (2.4 / 5 GHz)", gain: 15, bw: 120, fb: 20, group: "Microwave / data" },
+  dish: { label: "Dish / grid (microwave links)", gain: 24, bw: 10, fb: 30, group: "Microwave / data" },
 };
+// A preset's gain at a frequency: dual-band ones use their 2 m figure below 300 MHz, 70 cm above.
+const antGain = (a, f) => (a?.gains ? a.gains[(f ?? 146) < 300 ? 0 : 1] : a?.gain);

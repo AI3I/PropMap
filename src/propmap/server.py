@@ -88,7 +88,7 @@ async def require_login(request: Request, call_next):
 
 def _admin():
     u = me()
-    if not u or not u["admin"]:
+    if not u or not u["admin"] or u.get("acting_by"):
         raise HTTPException(403, "only an administrator can do that")
     return u
 
@@ -120,6 +120,32 @@ def api_logout(request: Request, response: Response):
 @app.get("/api/me")
 def api_me():
     return me()
+
+
+# An administrator can act as another user, to set up their locations, settings and studies.
+# Everything then happens as that user (the administrator's own powers are off) until they stop.
+# Both are logged.
+@app.post("/api/users/{user_id}/act")
+def api_act_as(user_id: str, request: Request):
+    a = _admin()
+    target = auth.get_user(user_id) or _bad("no such user")
+    if user_id == a["id"]:
+        _bad("that's you")
+    if target["disabled"]:
+        _bad("that account is disabled")
+    auth.act_as(request.cookies.get(auth.SESSION_COOKIE), user_id)
+    print(f"PropMap: administrator {a['username']} is acting as {target['username']}", flush=True)
+    return {"ok": True}
+
+
+@app.post("/api/act/stop")
+def api_act_stop(request: Request):
+    u = me()
+    if not u or not u.get("acting_by"):
+        _bad("you aren't acting as anyone")
+    auth.act_as(request.cookies.get(auth.SESSION_COOKIE), None)
+    print(f"PropMap: administrator {u['acting_by']['username']} stopped acting as {u['username']}", flush=True)
+    return {"ok": True}
 
 
 class ProfileReq(BaseModel):
@@ -189,6 +215,8 @@ class PasswordReq(BaseModel):
 @app.put("/api/me/password")
 def api_my_password(req: PasswordReq, request: Request, response: Response):
     u = me()
+    if u.get("acting_by"):
+        _bad(f"you're acting as {u['username']}: change their password in Manage users")
     if not auth.sign_in(u["username"], req.current):
         raise HTTPException(400, "the current password is wrong")
     try:
@@ -205,6 +233,7 @@ def api_my_password(req: PasswordReq, request: Request, response: Response):
 class UserReq(BaseModel):
     username: Optional[str] = None
     password: Optional[str] = None
+    role: Optional[str] = None      # user | power | manager | admin (or the older admin flag)
     admin: Optional[bool] = None
     disabled: Optional[bool] = None
     email: Optional[str] = None
@@ -218,11 +247,19 @@ def api_users():
     return auth.list_users()
 
 
+def _role(req):
+    """(admin, power) from a request: its role, else the older admin flag; (None, None) = unchanged."""
+    if req.role is not None:
+        return auth.role_flags(req.role)
+    return (req.admin, None if req.admin is None else 0)
+
+
 @app.post("/api/users")
 def api_user_add(req: UserReq):
     _admin()
     try:
-        return auth.add_user(req.username, req.password, bool(req.admin), email=req.email, name=req.name, callsign=req.callsign)
+        admin, power = _role(req)
+        return auth.add_user(req.username, req.password, bool(admin), email=req.email, name=req.name, callsign=req.callsign, power=power or 0)
     except ValueError as e:
         _bad(e)
 
@@ -231,13 +268,17 @@ def api_user_add(req: UserReq):
 def api_user_update(user_id: str, req: UserReq):
     a = _admin()
     target = auth.get_user(user_id) or _bad("no such user")
-    losing_admin = (req.admin is False or req.disabled is True) and target["admin"] and not target["disabled"]
+    try:
+        admin, power = _role(req)
+    except ValueError as e:
+        _bad(e)
+    losing_admin = (admin is False or req.disabled is True) and target["admin"] and not target["disabled"]
     if losing_admin and len(auth.active_admins()) <= 1:
         _bad("that would leave no administrator: make someone else an administrator first")
     if user_id == a["id"] and req.disabled:
         _bad("you can't disable your own account")
     try:
-        return auth.update_user(user_id, req.username, req.password, req.admin, req.disabled, req.email, req.name, req.callsign)
+        return auth.update_user(user_id, req.username, req.password, admin, req.disabled, req.email, req.name, req.callsign, power)
     except ValueError as e:
         _bad(e)
 
@@ -506,8 +547,9 @@ async def api_profile(req: ProfileReq):
 
 # ---- saved sites / settings
 
-# Locations are private to their owner unless shared: a shared location is seen and edited by every
-# user; only its owner (or an admin) can unshare or delete it.
+# Locations are private to their owner unless shared. Shared locations are seen by Power Users, site
+# managers and administrators (a plain user sees only their own); only Site Managers and
+# administrators share, unshare, edit or delete them.
 SITE_META = ("shared", "owner", "owner_name", "mine")
 
 
@@ -555,7 +597,9 @@ def _seed_examples(user_id):
 def sites_list():
     _seed_examples(uid())
     names = {u["id"]: auth.display_name(u) for u in auth.list_users()}
-    return [_site_out(d, o, sh, names) for d, o, sh in store.list_visible("site", uid())]
+    rows = store.list_visible("site", uid()) if me()["power"] else \
+        [(d, o, sh) for d, o, sh in store.list_visible("site", uid()) if o == uid()]
+    return [_site_out(d, o, sh, names) for d, o, sh in rows]
 
 
 @app.put("/api/sites")
@@ -566,24 +610,23 @@ def sites_put(doc: dict[str, Any]):
     want_shared = doc.get("shared")
     doc = {k: v for k, v in doc.items() if k not in LEGACY_SITE_FIELDS and k not in SITE_META}
     row = doc.get("id") and store.get_row("site", doc["id"])
-    if row and row[1] != uid():
-        if not row[2]:                       # someone else's private id: never touch it, save a new one
-            doc.pop("id"); row = None
-        else:                                # a shared location: anyone may edit it; owner and sharing stay
-            can_share = me()["admin"]
-            shared = bool(want_shared) if can_share and want_shared is not None else True
-            return _site_out(store.put_row("site", doc, row[1], shared), row[1], shared)
-    shared = bool(want_shared) if want_shared is not None else bool(row and row[2])
-    return _site_out(store.put_row("site", doc, uid(), shared), uid(), shared)
+    admin = me()["sites"]
+    if row and row[1] != uid() and not row[2]:   # someone else's private id: never touch it, save a new one
+        doc.pop("id"); row = None
+    if row and row[2] and not admin:
+        raise HTTPException(403, "only a Site Manager or an administrator can change a shared location")
+    shared = bool(want_shared) if admin and want_shared is not None else bool(row and row[2])
+    owner = row[1] if row else uid()
+    return _site_out(store.put_row("site", doc, owner, shared), owner, shared)
 
 
 @app.delete("/api/sites/{item_id}")
 def sites_delete(item_id: str):
     row = store.get_row("site", item_id)
-    if row and (row[1] == uid() or (row[2] and me()["admin"])):
+    if row and row[2] and not me()["sites"]:
+        raise HTTPException(403, "only a Site Manager or an administrator can delete a shared location")
+    if row and (row[1] == uid() or row[2]):
         store.delete_item("site", item_id)
-    elif row and row[2]:
-        raise HTTPException(403, "only its owner or an administrator can delete a shared location")
     return {"ok": True}
 
 

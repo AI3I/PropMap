@@ -1,31 +1,43 @@
 # PropMap user guide
 
-PropMap has a map on the right and five tabs on the left: **Sites** (your locations and
-radios), **Study** (the study site and what to calculate), **Results**, **Links**
+PropMap has a map on the right and six tabs on the left: **Sites** (your locations),
+**Radios** (your radio profiles and the templates), **Study** (the study site and what to calculate), **Results**, **Links**
 (point-to-point checks) and **Settings** (standing settings you rarely change). Units are picked in Settings → **Units**: distance and height (imperial, the default, or
 metric), power (W or dBm), antenna gain (dBi or dBd), coordinates (decimal or degrees/minutes/
 seconds) and datum (WGS84, as GPS, or NAD83, as the FCC). Forms take values in those units, or a
 value typed with its unit ("47 dBm", "0 dBd", "40 50 52.8 N") is converted. Text shows the chosen
 unit first and the other in parentheses ("98 ft (30 m)", "50 W (47 dBm)"). Loss is always dB.
 Hints sit behind the **?** beside each heading: hover or tap it.
-The **▤ Layers** button in the header opens the list of map layers: base map, place names,
+**✕ Clear** in the header takes the coverage, outlines, path profile, best spot and search pins off the
+map without reloading the page (your locations, study sites and settings stay). The **▤ Layers** button in the header opens the list of map layers: base map, place names,
 coverage outlines, other locations and grid squares.
 
 ## Signing in and your account
 
 PropMap opens with a sign-in page. Your locations, settings and saved studies are your own;
-other users don't see them (station templates are shared). A location can be **shared**: tick
-*Shared* in its editor and every PropMap user sees it in their list (marked *by* your name) and can
-edit it (it shows your callsign, or your user name if you haven't set one); only you or an administrator can unshare or delete it. Your own shared locations are marked
-*shared*.
+other users don't see them (station templates are shared). There are three roles:
+
+- **User**: their own locations, settings and studies.
+- **Power User**: also sees **shared** locations (marked *by* the owner's callsign or user name),
+  view only: they can run studies from them but not change them.
+- **Site Manager**: also shares and unshares locations (tick *Shared* in the editor), and edits and
+  deletes shared ones.
+- **Administrator**: everything a Site Manager does, and manages users.
+
+Shared locations have their own section on the Sites tab, below **My locations**, so
+they don't crowd your own; **Hide** takes them out of the list and off the map (except any in the current
+study), and **Show** brings them back. The study-site picker lists them separately too.
 
 **Forgot your password?** If your administrator has set up email, the sign-in page has a link that
 emails you a reset link (good once, for an hour). Set your address under the account menu →
 **Profile**; an administrator can also set it in **Manage users**. The account menu at the top right
 (your name) has **Saved studies**, **Profile** (your name, callsign and email address), **Change password** and **Sign out**; administrators also get
-**Manage users**: add a user (name, password, administrator or not), edit one (rename, reset the
-password, make administrator, disable), or delete one along with their data. PropMap won't let the last
-administrator be removed or demoted.
+**Manage users**: add a user (name, password, role), edit one (rename, reset the
+password, change the role, disable), or delete one along with their data. PropMap won't let the last
+administrator be removed or demoted. **Impersonate** uses PropMap as that user, to set up their locations,
+settings and studies for them: everything you do is saved as theirs, your administrator powers are off,
+and the account button turns orange and reads *as NAME*. **Back to my account** in its menu returns you.
+The server log notes each start and stop.
 
 **Saving a study**: after a run, **☆ Save study** in Results stores it under a name, map and
 results included. Saved studies are listed at the top of the Study tab: **Open** brings one
@@ -38,7 +50,7 @@ popup and choose **✥ Move pin**, then drag it; or type new coordinates in **�
 
 **Map defaults** set how the map opens: base map (Plain (light gray, nothing to compete with the coverage), Streets, Topographic or Satellite), place names
 above the coverage, other locations (pins not in the study) and grid squares. **Study defaults** set where
-the Study tab's Radius and Resolution sliders start (out of the box: Auto radius, 200 ft cells).
+the Study tab's Radius and Resolution sliders start (out of the box: Auto radius, 300 ft cells).
 **Station defaults by band** set what each station type (handheld, handheld indoors,
 mobile, base) starts with for a study on that band, and the **coverage criteria defaults** set the
 TSB-88 voice quality, reliability target and location spread.
@@ -97,15 +109,21 @@ color for all in "group"** in the editor recolors the whole group.
 ## 2. Radios
 
 A radio profile is a reusable transmitter: power, frequency, antenna and feedline loss.
-A study uses one, or details entered on the Study tab.
+They're on the **Radios** tab. A study uses one, or details entered on the Study tab.
 
 - **My radios** are yours. **Templates** are starting points (handhelds, mobiles, repeaters
   for every band from 10 m to 23 cm, AREDN nodes, Wi-Fi). Opening a template and saving it
   makes your own copy; the template stays as it is. "Restore missing templates" brings back
   any you've removed.
-- **Antenna**: pick a type (quarter-wave, 5/8-wave, folded dipole arrays, collinears, Yagis,
-  corner reflector, dish) to fill in its gain, or choose *Custom gain*. Directional types
-  also set the beamwidth and front/back ratio.
+- **Antenna**: pick a type to fill in its gain, or choose *Custom gain*. The menu is grouped:
+  handheld and mobile (rubber duck, long whip, quarter-, half- and 5/8-wave, dual-band whips);
+  base verticals (J-pole / Slim Jim, discone, folded dipoles and arrays, collinears, dual-band
+  verticals); horizontal omnis for SSB (halo, Big Wheel); directional (Yagis of 3 to 11
+  elements, Moxon, quads, log-periodic, corner reflector, 90° and 120° panels); and microwave
+  (60°, 90° and 120° sectors, dish). Dual-band antennas take their 2 m or 70 cm gain from the
+  radio's frequency. Directional types also set the beamwidth and front/back ratio; point them
+  with the Azimuth box on the Study tab. Gains are typical published figures; vendor numbers
+  for verticals often run a dB or two high.
 - **Type: Repeater** adds:
   - **Input frequency** and **offset**: the offset menu lists the common splits for the
     band (for example ±600 kHz or ±1 MHz on 2 m; −1 MHz or −500 kHz on 6 m); you can also
@@ -158,8 +176,8 @@ Then:
   to that plus 10%; the slider then shows the radius it used. Drag the slider (5 mi steps, ticks
   at 25 / 50 / 75 / 100 / 150 mi) to set a fixed radius instead; if coverage then reaches the
   edge, the Results tab offers to re-run with Auto.
-- **Resolution**: **200 ft** is the default; **Auto** picks the cell size from the radius; the slider fixes it
-  at 100 ft, 200 ft, 500 ft, 1000 ft or ¼ mi. Finer is slower, and very fine cells over a large
+- **Resolution**: **300 ft** is the default; **Auto** picks the cell size from the radius; the slider fixes it
+  at 100, 150, 200, 300, 500, 750 or 1000 ft, or ¼ mi. Finer is slower, and very fine cells over a large
   radius are coarsened to stay within the server's cell limit.
 - **Environment**: trees and buildings (*bare earth* to *dense urban*) and local radio noise
   (*receiver noise only* to *city*). The note underneath shows what they cost at your

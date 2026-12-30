@@ -22,10 +22,14 @@ header .seg button.on { background: #33404f; color: #fff; }
 button, .button { font: inherit; border: 1px solid var(--line); background: #fff; color: var(--ink);
   padding: 6px 12px; border-radius: 6px; cursor: pointer; display: inline-block; }
 header button { background: #222b38; color: #e8ecf2; border-color: #33404f; }
+header #btn-clear { color: #ff8b85; border-color: #b4362f; }   /* red: it clears the map */
+header #btn-clear:hover { background: #3d1f1f; color: #ffb3ae; }
 button:hover, .button:hover { filter: brightness(0.96); }
 button.primary, header button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 button.secondary, .button.secondary { color: var(--accent); border-color: var(--accent); background: #eef4ff; font-weight: 500; }   /* other actions */
 button.danger { color: var(--danger); border-color: currentColor; }
+button.warn { color: #b45309; border-color: #d97706; background: #fff7ed; font-weight: 500; }   /* impersonate: same orange as the account button while acting */
+button.warn:hover { background: #ffedd5; }
 button.active { outline: 2px solid #4ea1ff; outline-offset: 1px; }
 button:disabled { opacity: .5; cursor: default; }
 button.small, .button.small { padding: 4px 9px; font-size: 12.5px; }
@@ -375,6 +379,10 @@ button.primary.stale:hover { background: #d9480f; }
 #user-pop button { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--ink); padding: 7px 10px; border-radius: 5px; }
 #user-pop button:hover { background: #eef2f7; filter: none; }
 .modal form.wide { width: min(640px, 96vw); }
+.modal form.wide.users { width: min(1080px, 96vw); }
+.users-table th, .users-table td { white-space: nowrap; }
+.users-table td.em { white-space: normal; word-break: break-all; min-width: 160px; }
+header #btn-user.acting { background: #b45309; border-color: #d97706; color: #fff; font-weight: 600; }
 .row.end { justify-content: flex-end; }
 .err-text { color: var(--danger); min-height: 1em; }
 .users-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0 10px; }
